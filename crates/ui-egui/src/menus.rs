@@ -247,6 +247,9 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance);
+    if let Some(r) = crate::host_extras::command(id) {
+        return r;
+    }
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
@@ -842,6 +845,10 @@ fn parks_playhead(id: &str) -> bool {
 
 /// Tell the status bar where a project save went (File ▸ Save, Save As, Save a Copy).
 pub(crate) fn saved_status(app: &mut FilmcraftApp, id: &str, path: &str) {
+    // the hosting page says where it went, once it is stored
+    if crate::host_extras::hosted() {
+        return;
+    }
     match id {
         "file.save" | "file.saveAs" | "file.saveAll" => app.ui.status = tlf!("Project saved to {path}", path),
         "file.saveCopy" => app.ui.status = tlf!("Copy of the project saved to {path}", path),
@@ -1117,6 +1124,7 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     }
     crate::panels::workspaces::menu(app, &mut v);
     open_recent(&mut v, &app.session, |n| app.ui.language.tr(n).to_string());
+    crate::host_extras::menu_items(&mut v);
     v
 }
 
@@ -1201,7 +1209,7 @@ pub fn menu_items_for(session: &filmcraft_engine::Session) -> Vec<MenuItem> {
             checked: None,
         });
     }
-    for p in PanelKind::ALL {
+    for p in PanelKind::ALL.into_iter().filter(|p| *p != PanelKind::GenUju || crate::host_extras::hosted()) {
         out.push(MenuItem {
             id: panel_command_id(p),
             label: panel_menu_label(p).into(),

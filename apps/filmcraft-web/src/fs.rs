@@ -99,6 +99,22 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
     })
 }
 
+/// Register a `Blob` at exactly `path`, replacing what was there (a hosting page's file, whose path names it).
+pub fn register_at(path: &str, blob: web_sys::Blob) {
+    let size = blob.size() as u64;
+    FS.with(|fs| {
+        let mut fs = fs.borrow_mut();
+        let id = fs.next_id;
+        fs.next_id += 1;
+        fs.blobs.insert(id, blob);
+        if let Some(Entry::Blob { id: old, .. }) = fs.entries.insert(path.to_string(), Entry::Blob { id, size }) {
+            fs.blobs.remove(&old);
+            fs.chunks.retain(|(b, _), _| *b != old);
+        }
+        fs.recount();
+    });
+}
+
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));

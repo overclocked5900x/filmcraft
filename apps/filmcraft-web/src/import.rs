@@ -80,6 +80,13 @@ async fn prewarm(path: &str, size: u64) {
     }
 }
 
+/// [`prewarm`] a file that is already registered.
+pub async fn prewarm_path(path: &str) {
+    if let Ok(size) = fs::WebServices.file_size(path) {
+        prewarm(path, size).await;
+    }
+}
+
 /// `file.import` one path, retried while its bytes are loading.
 async fn import_path(path: String, bin: u64) -> Result<Value, String> {
     for _ in 0..2000 {
@@ -135,7 +142,17 @@ pub async fn import_files(files: Vec<web_sys::File>) -> Value {
 /// Open a `.fcproj` file picked or dropped by the user.
 pub async fn open_project_file(file: web_sys::File) -> Result<Value, String> {
     let buf = JsFuture::from(file.array_buffer()).await.map_err(|e| format!("{e:?}"))?;
-    open_project_bytes(format!("/projects/{}", file.name()), js_sys::Uint8Array::new(&buf).to_vec()).await
+    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+    let hosted = filmcraft_ui_egui::host_extras::hosted();
+    if hosted {
+        crate::genuju::before_open(&bytes).await;
+    }
+    let opened = open_project_bytes(format!("/projects/{}", file.name()), bytes).await?;
+    if hosted {
+        // The browser can't write back to a picked file: the first Save asks the hosting page where.
+        on_ui(|w, _| w.app.session.path = None).await;
+    }
+    Ok(opened)
 }
 
 /// Open a `.fcproj` handed over as bytes (a host's `filmcraft:open`) at a virtual `/projects/`
@@ -216,7 +233,7 @@ pub fn pick(exts: &[&str], multiple: bool) {
 }
 
 /// [`pick`], handing the files to [`picked`]: a cancelled picker leaves nothing pending.
-fn pick_then(exts: &[&str], multiple: bool, relink: Option<RelinkHint>) {
+pub(crate) fn pick_then(exts: &[&str], multiple: bool, relink: Option<RelinkHint>) {
     let accept: Vec<String> = exts.iter().map(|e| format!(".{e}")).collect();
     if has_fsa_picker() {
         let opts = js_sys::Object::new();
@@ -274,6 +291,12 @@ pub fn install_drop_handlers() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Where a file saved under `name` is written: it is offered from there.
+pub(crate) fn export_path(name: &str) -> String {
+    let file = std::path::Path::new(name).file_name().map_or(name.into(), std::ffi::OsStr::to_string_lossy);
+    format!("/exports/{file}")
+}
+
 /// Wire the UI's file dialogs to the browser.
 pub fn install_hooks(app: &mut FilmcraftApp) {
     // Pickers are asynchronous: the dialog hook starts the picker and returns nothing; the files
@@ -288,10 +311,7 @@ pub fn install_hooks(app: &mut FilmcraftApp) {
     }));
     // Saving writes the file in memory and offers it as a download (`fs::WebServices`).
     app.hooks.pick_save = Some(Box::new(|name: &str| Some(format!("/projects/{name}"))));
-    app.hooks.pick_save_as = Some(Box::new(|_filter: &str, _exts: &[&str], name: &str| {
-        let file = std::path::Path::new(name).file_name().map_or(name.into(), std::ffi::OsStr::to_string_lossy);
-        Some(format!("/exports/{file}"))
-    }));
+    app.hooks.pick_save_as = Some(Box::new(|_filter: &str, _exts: &[&str], name: &str| Some(export_path(name))));
     // Link Media ▸ Locate…, Attach Proxies, Reconnect Full Resolution: the picker is async, so the
     // hint's command runs once the user has chosen (#111).
     app.hooks.pick_file_for_relink = Some(Box::new(|exts: &[&str], hint: Option<RelinkHint>| {

@@ -16,6 +16,7 @@ use crate::theme::Tokens;
 pub enum PanelKind {
     Project,
     MediaBrowser,
+    GenUju,
     Libraries,
     Info,
     Effects,
@@ -46,9 +47,10 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 29] = [
+    pub const ALL: [PanelKind; 30] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
+        PanelKind::GenUju,
         PanelKind::Libraries,
         PanelKind::Info,
         PanelKind::Effects,
@@ -81,6 +83,7 @@ impl PanelKind {
         match self {
             PanelKind::Project => "Project",
             PanelKind::MediaBrowser => "Media Browser",
+            PanelKind::GenUju => "GenUju",
             PanelKind::Libraries => "Libraries",
             PanelKind::Info => "Info",
             PanelKind::Effects => "Effects",
@@ -594,7 +597,9 @@ const METERS_WIDTH: f32 = 116.0;
 
 /// The default layout of a named workspace.
 pub fn workspace(name: &str) -> Layout {
-    Layout::new(Some(workspace_root(name)), Vec::new())
+    let mut root = workspace_root(name);
+    crate::host_extras::add_panel(&mut root);
+    Layout::new(Some(root), Vec::new())
 }
 
 fn workspace_root(name: &str) -> Node<PanelKind> {

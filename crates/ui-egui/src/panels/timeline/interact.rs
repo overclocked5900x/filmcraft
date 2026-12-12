@@ -1118,7 +1118,10 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             // one command, one undo step: the files go end to end from the drop point
             let ids: Vec<u64> = items.iter().map(|i| i.0).collect();
             let params = json!({"items": ids, "track": vt, "audioTrack": at, "time": start.0, "insert": false});
-            if let Err(e) = crate::panels::clip_mismatch::execute(app, "timeline.place", params) {
+            if items.is_empty() {
+                // files still on their way from the hosting page: it keeps the spot
+                crate::host_extras::timeline_point(app, params);
+            } else if let Err(e) = crate::panels::clip_mismatch::execute(app, "timeline.place", params) {
                 app.ui.status = e;
             }
         }

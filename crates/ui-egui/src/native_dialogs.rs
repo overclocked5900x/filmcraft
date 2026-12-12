@@ -119,7 +119,8 @@ impl FileDialog {
 
     /// Whether `hooks` can show this dialog at all (a host without the picker leaves it out).
     pub fn available(&self, hooks: &HostHooks) -> bool {
-        hooks.run_dialog.is_some()
+        // a hosted web build has `run_dialog` too, but still only the pickers below
+        (hooks.run_dialog.is_some() && !cfg!(target_arch = "wasm32"))
             || match self {
                 Self::OpenFiles { .. } => hooks.pick_files.is_some(),
                 Self::OpenFile { .. } => hooks.pick_open_file.is_some(),

@@ -115,6 +115,9 @@ impl Bridge {
     /// A file the app wrote (saved project, export, …): queued for [`Bridge::sync`], and a
     /// repaint in case the write happened outside a frame.
     fn wrote(&self, path: &str) {
+        if crate::genuju::wrote(path) {
+            return crate::repaint();
+        }
         self.written.borrow_mut().push(path.to_string());
         crate::repaint();
     }

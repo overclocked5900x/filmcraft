@@ -55,6 +55,7 @@ impl FilmcraftApp {
                 let suggested =
                     if id == "file.saveCopy" { format!("{} copy.fcproj", self.session.project.name) } else { format!("{}.fcproj", self.session.project.name) };
                 let cmd = if id == "file.saveCopy" { "file.saveCopy" } else { "file.saveAs" };
+                crate::host_extras::saving(cmd == "file.saveCopy");
                 self.pick(FileDialog::SaveProject { name: suggested }, move |app, paths| {
                     let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
                     let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());

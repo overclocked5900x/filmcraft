@@ -22,6 +22,7 @@ pub mod api;
 pub mod audio;
 pub mod download_pacing;
 pub mod fs;
+pub mod genuju;
 pub mod host;
 pub mod hostmode;
 pub mod import;
@@ -113,6 +114,7 @@ impl eframe::App for WebApp {
         }
         // In host mode: files written this frame (commands, exports) go to the host, and it
         // hears when unsaved changes appear or go away.
+        genuju::frame(&mut self.app);
         if let Some(host) = &self.host {
             host.sync(&self.app.session);
         }
@@ -200,6 +202,9 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                         });
                     }
                 }
+                if host_for_app.is_some() {
+                    genuju::listen(cc.egui_ctx.clone());
+                }
                 webcodecs::install();
                 let mut session = Session::new(Arc::new(fs::WebServices));
                 let mut toast = None;
@@ -219,6 +224,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 }
                 let mut app = FilmcraftApp::new(session);
                 import::install_hooks(&mut app);
+                genuju::install_dialogs(&mut app);
                 // Settings ▸ General ▸ Interface Language ▸ System Language (#218): the browser's languages.
                 app.hooks.system_languages =
                     Some(Box::new(|| web_sys::window().map(|w| w.navigator().languages().iter().filter_map(|v| v.as_string()).collect()).unwrap_or_default()));

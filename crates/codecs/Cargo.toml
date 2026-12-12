@@ -30,6 +30,11 @@ web-time = "1"
 # Bootstrap audio decoding (MPL-2.0, used unmodified); replaced by own decoders over time.
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "mp1", "mp2", "mp3", "flac", "alac", "pcm", "wav", "aiff", "ogg", "vorbis", "isomp4"] }
 
+# The codecs' own thread pools, for every build but the web one: a browser has no threads to make
+# them with, and the H.264 encoder then fails before its first frame.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-video = { workspace = true, features = ["threads"] }
+
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
 serde_json = { workspace = true }

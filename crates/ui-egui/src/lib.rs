@@ -57,6 +57,7 @@ pub mod frames;
 pub mod framework;
 pub mod graphics_notice;
 pub mod header;
+pub mod host_extras;
 pub mod i18n;
 pub mod icons;
 pub mod ime_composer;
