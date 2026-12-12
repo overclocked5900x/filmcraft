@@ -16,8 +16,10 @@
 //!   `openProject` `{ path, bytes }`              open this project (after its `put` files)
 //!   `needed`     `{ key }`                       the files asked for with `need` are in place, as far as there are any
 //!   `status`     `{ message }`                   a line for the status bar
+//!   `look`       `{ list, size, sort }`          how the panel showed its files last time
 //! From the app (`genuju-from-app`, `detail.kind`):
 //!   `reload`, `thumbs { ids }`, `fetch { id }`, `cancel { id }`, `openProjects`,
+//!   `look { list, size, sort: "newest"|"oldest"|"name" }` how the panel shows its files now: the page keeps it
 //!   `askSave { key, name, copy, media }`         a save dialog: the page answers with `saveAnswer`
 //!   `project { path, revision, document, bytes, media }` a project was written; `document`: it is the open one
 //!   `opened { path, ok, error? }`                the answer to `openProject`
@@ -33,7 +35,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::host_extras::{self, Feed, HostElement, HostItem, Kind, Request};
+use filmcraft_ui_egui::host_extras::{self, Feed, HostElement, HostItem, Kind, Look, Request, Sort};
 use filmcraft_ui_egui::native_dialogs::FileDialog;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::*;
@@ -142,6 +144,14 @@ fn receive(detail: &JsValue, ctx: &egui::Context) {
                 .filter_map(|v| Some(HostElement { id: text(v, "id")?, name: text(v, "name")?, items: items(v, "items") }))
                 .collect();
             host_extras::set_library(feed, items(detail, "assets"), elements);
+        }
+        Some("look") => {
+            let plain = Look::default();
+            host_extras::set_look(Look {
+                list: field(detail, "list").as_bool().unwrap_or(plain.list),
+                size: number(detail, "size").map_or(plain.size, |n| n as f32),
+                sort: text(detail, "sort").and_then(|s| Sort::from_key(&s)).unwrap_or(plain.sort),
+            });
         }
         Some("thumb") => {
             let Some(id) = text(detail, "id") else { return };
@@ -329,6 +339,7 @@ pub fn frame(app: &mut FilmcraftApp) {
             Request::Fetch(id) => post("fetch", &[("id", id.into())]),
             Request::Cancel(id) => post("cancel", &[("id", id.into())]),
             Request::OpenProjects => post("openProjects", &[]),
+            Request::Look(look) => post("look", &[("list", look.list.into()), ("size", look.size.into()), ("sort", look.sort.key().into())]),
         }
     }
     for ask in with(|s| std::mem::take(&mut s.asks)) {

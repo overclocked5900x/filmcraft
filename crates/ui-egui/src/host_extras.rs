@@ -83,6 +83,57 @@ pub enum Feed {
     Failed,
 }
 
+/// The order of the panel's files and Elements. The page sends them newest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Newest,
+    Oldest,
+    Name,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 3] = [Sort::Newest, Sort::Oldest, Sort::Name];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Sort::Newest => "newest",
+            Sort::Oldest => "oldest",
+            Sort::Name => "name",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == key)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Sort::Newest => tl!("Newest first"),
+            Sort::Oldest => tl!("Oldest first"),
+            Sort::Name => tl!("Name"),
+        }
+    }
+}
+
+/// Widths a tile can have; the list's rows follow the same slider.
+const SIZES: std::ops::RangeInclusive<f32> = 72.0..=256.0;
+
+/// How the panel shows its files: chosen in its footer, kept by the page between visits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub list: bool,
+    /// The width of a tile.
+    pub size: f32,
+    pub sort: Sort,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { list: false, size: 104.0, sort: Sort::Newest }
+    }
+}
+
 /// What the app asks of the page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -96,6 +147,8 @@ pub enum Request {
     Cancel(String),
     /// Show the person's saved projects.
     OpenProjects,
+    /// Remember how the panel shows its files.
+    Look(Look),
 }
 
 /// Where one asset's file is.
@@ -178,6 +231,7 @@ struct State {
     open_element: Option<String>,
     query: String,
     selection: Vec<String>,
+    look: Look,
     /// The save dialog about to open is Save a Copy's.
     saving_copy: bool,
 }
@@ -211,6 +265,11 @@ pub fn set_library(feed: Feed, assets: Vec<HostItem>, elements: Vec<HostElement>
             s.elements = elements;
         }
     });
+}
+
+/// How the panel showed its files last time, as the page kept it.
+pub fn set_look(look: Look) {
+    with(|s| s.look = Look { size: look.size.clamp(*SIZES.start(), *SIZES.end()), ..look });
 }
 
 /// A thumbnail (RGBA, `size` pixels), or an empty one when the page has none.
@@ -715,7 +774,95 @@ impl Tile {
     }
 }
 
-/// The GenUju panel: Assets and Elements, a search field and the grid.
+/// A name to sort by: case aside, and "Take 2" before "Take 10".
+fn name_key(name: &str) -> String {
+    let mut key = String::new();
+    let mut digits = String::new();
+    let flush = |digits: &mut String, key: &mut String| {
+        if !digits.is_empty() {
+            key.push_str(&format!("{:0>12}", digits.trim_start_matches('0')));
+            digits.clear();
+        }
+    };
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else {
+            flush(&mut digits, &mut key);
+            key.push(c);
+        }
+    }
+    flush(&mut digits, &mut key);
+    key
+}
+
+/// Puts tiles that are newest first in the chosen order.
+fn sort_tiles(tiles: &mut [Tile], sort: Sort) {
+    match sort {
+        Sort::Newest => {}
+        Sort::Oldest => tiles.reverse(),
+        Sort::Name => tiles.sort_by_cached_key(|t| name_key(t.title())),
+    }
+}
+
+/// Height of the footer, as the Project panel's.
+const FOOTER: f32 = 32.0;
+
+/// List or icons, the size slider and Sort, laid out as the Project panel's footer.
+fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
+    let t = app.tokens;
+    let before = with(|s| s.look);
+    let mut look = before;
+    let mut x = bar.min.x + 6.0;
+    for (icon, list, tip) in [(Icon::ListView, true, tl!("List View")), (Icon::IconView, false, tl!("Icon View"))] {
+        let r = Rect::from_min_size(pos2(x, bar.min.y + 5.0), vec2(26.0, 22.0));
+        let resp = ui.interact(r, egui::Id::unique(("genuju-view", list)), Sense::click()).on_hover_text(tip);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, before.list == list, tip));
+        app.auto.add(if list { "genuju.view.list" } else { "genuju.view.icons" }, r, tip);
+        if before.list == list {
+            ui.painter().rect_filled(r, 4.0, t.pressed);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(r, 4.0, t.hover);
+        }
+        icons::paint(ui.painter(), r.shrink(5.0), icon, if before.list == list { t.icon_active } else { t.icon });
+        if resp.clicked() {
+            look.list = list;
+        }
+        x += 28.0;
+    }
+    let sr = Rect::from_min_size(pos2(x + 8.0, bar.min.y + 8.0), vec2((bar.width() - 120.0).clamp(40.0, 120.0), 16.0));
+    let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(sr).id_salt("genuju-size"));
+    let slider = crate::widgets::accessible_name(sui.put(sr, egui::Slider::new(&mut look.size, SIZES).show_value(false)), tl!("Zoom"));
+    app.auto.add("genuju.size", sr, "Zoom");
+    let escaped = crate::framework::escape_cancels_drag(ui.ctx(), &slider, egui::Id::unique("genuju-size-before"), before.size, &mut look.size);
+    let r = Rect::from_min_size(pos2(sr.max.x + 6.0, bar.min.y + 5.0), vec2(24.0, 22.0));
+    let resp = ui.interact(r, egui::Id::unique("genuju-sort"), Sense::click()).on_hover_text(tl!("Sort"));
+    app.auto.add("genuju.sort", r, "Sort");
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 3.0, t.hover);
+    }
+    icons::paint(ui.painter(), r.shrink(5.0), Icon::SortIcons, t.icon);
+    egui::Popup::menu(&resp).show(|ui| {
+        for sort in Sort::ALL {
+            let row = ui.selectable_label(before.sort == sort, sort.label());
+            app.auto.add(&format!("genuju.sort.{}", sort.key()), row.rect, sort.label());
+            if row.clicked() {
+                look.sort = sort;
+                ui.close();
+            }
+        }
+    });
+    // Told to the page once a drag of the slider is over, not on every step of it.
+    let settled = !escaped && (slider.drag_stopped() || (look != before && !slider.dragged()));
+    with(|s| {
+        s.look = look;
+        if settled {
+            s.requests.push(Request::Look(look));
+        }
+    });
+}
+
+/// The GenUju panel: Assets and Elements, a search field, the files as icons or a list, and the footer.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     if !hosted() {
@@ -747,16 +894,22 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let hit = |s: &str| needle.is_empty() || s.to_lowercase().contains(&needle);
 
     // ---- what to list
-    let (tiles, empty): (Vec<Tile>, &str) = with(|s| match (shelf, &open) {
+    let look = with(|s| s.look);
+    let (mut tiles, empty): (Vec<Tile>, &str) = with(|s| match (shelf, &open) {
         (Shelf::Assets, _) => {
             (s.assets.iter().filter(|i| hit(&i.title)).cloned().map(Tile::Item).collect(), tl!("No videos, pictures or sounds in your Assets yet."))
         }
         (Shelf::Elements, Some(id)) => {
-            let items = s.elements.iter().find(|e| e.id == *id).map(|e| e.items.clone()).unwrap_or_default();
+            let mut items = s.elements.iter().find(|e| e.id == *id).map(|e| e.items.clone()).unwrap_or_default();
+            // An Element keeps its files in an order of its own; Assets knows which is newer.
+            let age: HashMap<&str, usize> = s.assets.iter().enumerate().map(|(i, a)| (a.id.as_str(), i)).collect();
+            items.sort_by_key(|i| age.get(i.id.as_str()).copied().unwrap_or(usize::MAX));
             (items.into_iter().filter(|i| hit(&i.title)).map(Tile::Item).collect(), tl!("This Element has no files yet."))
         }
         (Shelf::Elements, None) => (s.elements.iter().filter(|e| hit(&e.name)).cloned().map(Tile::Element).collect(), tl!("You have no Elements yet.")),
     });
+    sort_tiles(&mut tiles, look.sort);
+    footer(app, ui, Rect::from_min_max(pos2(rect.min.x, rect.max.y - FOOTER), rect.max));
 
     // ---- an open Element: the way back and its name
     if let Some(id) = &open
@@ -780,7 +933,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         y += 26.0;
     }
 
-    let body = Rect::from_min_max(pos2(rect.min.x + 6.0, y), pos2(rect.max.x - 2.0, rect.max.y - 2.0));
+    let body = Rect::from_min_max(pos2(rect.min.x + 6.0, y), pos2(rect.max.x - 2.0, rect.max.y - FOOTER));
     if tiles.is_empty() {
         let text = match feed {
             Feed::Loading => tl!("Loading…"),
@@ -805,33 +958,37 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
         return;
     }
-    grid(app, ui, body, &tiles);
+    grid(app, ui, body, &tiles, look);
 }
 
 /// Height of a tile's name line.
 const NAME: f32 = 18.0;
 
-/// The tiles: whole columns filling the width, only the rows in sight drawn.
-fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: Rect, tiles: &[Tile]) {
+/// The tiles as icons or as a list, only the rows in sight drawn.
+fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: Rect, tiles: &[Tile], look: Look) {
     const GAP: f32 = 8.0;
     let width = (body.width() - 12.0).max(60.0);
-    let columns = ((width + GAP) / (104.0 + GAP)).floor().max(1.0);
-    let w = ((width - GAP * (columns - 1.0)) / columns).floor();
+    let w = if look.list { width } else { look.size.round().min(width) };
+    let columns = if look.list { 1 } else { ((width + GAP) / (w + GAP)).floor().max(1.0) as usize };
     let th = (w * 9.0 / 16.0).floor();
-    let row = th + NAME + GAP;
-    let columns = columns as usize;
+    let line = list_row(look.size);
+    let (h, row) = if look.list { (line, line) } else { (th + NAME, th + NAME + GAP) };
     let rows = tiles.len().div_ceil(columns);
     let mut asked = Vec::new();
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("genuju-grid"));
-    egui::ScrollArea::vertical().id_salt("genuju-grid").auto_shrink([false, false]).show_viewport(&mut c, |ui, view| {
+    egui::ScrollArea::vertical().id_salt(("genuju-grid", look.list)).auto_shrink([false, false]).show_viewport(&mut c, |ui, view| {
         let (all, _) = ui.allocate_exact_size(vec2(width, rows as f32 * row), Sense::hover());
         let first = (view.min.y / row).floor().max(0.0) as usize;
         let last = ((view.max.y / row).ceil().max(0.0) as usize).min(rows);
         for (i, tile) in tiles.iter().enumerate().skip(first * columns).take(last.saturating_sub(first) * columns) {
             let at = all.min + vec2((i % columns) as f32 * (w + GAP), (i / columns) as f32 * row);
-            let r = Rect::from_min_size(at, vec2(w, th + NAME));
-            draw_tile(app, ui, r, tile, &mut asked);
-            interactions(app, ui, r, tile, tiles);
+            let r = Rect::from_min_size(at, vec2(w, h));
+            if look.list {
+                draw_row(app, ui, r, tile, &mut asked);
+            } else {
+                draw_tile(app, ui, r, tile, &mut asked);
+            }
+            interactions(app, ui, r, tile, tiles, look.list);
         }
     });
     if !asked.is_empty() {
@@ -842,6 +999,11 @@ fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: Rect, tiles: &[Tile]) {
             s.requests.push(Request::Thumbs(asked));
         });
     }
+}
+
+/// Height of a list row for the size slider.
+fn list_row(size: f32) -> f32 {
+    (size * 0.25).round().max(22.0)
 }
 
 /// An asset's picture filling `r` (cropped), or its kind's icon.
@@ -882,6 +1044,92 @@ fn clock(seconds: f64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
+/// How far a tile's files are, when some are on their way, or why one isn't here.
+enum Coming {
+    No,
+    Loading(f32),
+    Failed(String),
+}
+
+fn coming(ids: &[&str]) -> Coming {
+    let (mut sum, mut busy, mut failed) = (0.0, 0usize, None);
+    with(|s| {
+        for id in ids {
+            match s.files.get(*id) {
+                Some(File::Loading(f)) => {
+                    sum += f;
+                    busy += 1;
+                }
+                Some(File::Failed(why)) => failed = Some(why.clone()),
+                _ => {}
+            }
+        }
+    });
+    match failed {
+        _ if busy > 0 => Coming::Loading((sum + (ids.len() - busy) as f32) / ids.len().max(1) as f32),
+        Some(why) => Coming::Failed(why),
+        None => Coming::No,
+    }
+}
+
+/// The bar over a picture whose file is on its way.
+fn loading_bar(ui: &egui::Ui, pic: Rect, done: f32) {
+    ui.painter().rect_filled(pic, 3.0, Color32::from_black_alpha(120));
+    let inset = (pic.width() * 0.08).min(8.0);
+    let bar = Rect::from_min_max(pos2(pic.min.x + inset, pic.center().y - 2.0), pos2(pic.max.x - inset, pic.center().y + 2.0));
+    ui.painter().rect_filled(bar, 2.0, Color32::from_white_alpha(60));
+    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done, bar.height())), 2.0, Color32::WHITE);
+}
+
+/// One line of the list: the picture, the whole name as far as there is room, and the length or the number of files.
+fn draw_row(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, tile: &Tile, asked: &mut Vec<String>) {
+    let t = app.tokens;
+    let selected = with(|s| s.selection.iter().any(|x| x == tile.id()));
+    if selected {
+        ui.painter().rect_filled(r, 3.0, t.accent.gamma_multiply(0.45));
+    } else if ui.rect_contains_pointer(r) {
+        ui.painter().rect_filled(r, 3.0, t.hover);
+    }
+    let h = r.height() - 4.0;
+    let pic = Rect::from_min_size(r.min + vec2(4.0, 2.0), vec2((h * 16.0 / 9.0).round(), h));
+    let (ids, mut end): (Vec<&str>, String) = match tile {
+        Tile::Item(i) => {
+            picture(app, ui, pic, i, asked);
+            (vec![&i.id], i.seconds.map(clock).unwrap_or_default())
+        }
+        Tile::Element(e) => {
+            match e.items.first() {
+                Some(i) => picture(app, ui, pic, i, asked),
+                None => icons::paint(ui.painter(), Rect::from_center_size(pic.center(), vec2(14.0, 14.0)), Icon::Folder, t.text_faint),
+            }
+            let n = e.items.len();
+            (e.items.iter().map(|i| i.id.as_str()).collect(), if n == 1 { tl!("1 file").into() } else { tlf!("{n} files", n) })
+        }
+    };
+    match coming(&ids) {
+        Coming::Loading(done) => {
+            loading_bar(ui, pic, done);
+            app.auto.add(&format!("genuju.loading.{}", tile.id()), pic, "Loading");
+        }
+        Coming::Failed(why) => {
+            end = why;
+            app.auto.add(&format!("genuju.failed.{}", tile.id()), r, "Failed");
+        }
+        Coming::No => {}
+    }
+    let line = |text: &str, width: f32, colour: Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), Tokens::ui(12.0), colour);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+        ui.painter().layout_job(job)
+    };
+    let end = line(&end, r.width() * 0.4, t.text_dim);
+    let x = r.max.x - 6.0 - end.size().x;
+    ui.painter().galley(pos2(x, r.center().y - end.size().y / 2.0), end, t.text_dim);
+    let name = line(tile.title(), x - 12.0 - (pic.max.x + 8.0), t.text);
+    ui.painter().galley(pos2(pic.max.x + 8.0, r.center().y - name.size().y / 2.0), name, t.text);
+    app.auto.add(&format!("genuju.item.{}", tile.id()), r.intersect(ui.clip_rect()), tile.title());
+}
+
 fn draw_tile(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, tile: &Tile, asked: &mut Vec<String>) {
     let t = app.tokens;
     let pic = Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - NAME));
@@ -918,27 +1166,11 @@ fn draw_tile(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, tile: &Tile, asked:
         }
     };
     // ---- the file on its way, or why it isn't
-    let (mut sum, mut busy, mut failed) = (0.0, 0usize, None);
-    with(|s| {
-        for id in &ids {
-            match s.files.get(*id) {
-                Some(File::Loading(f)) => {
-                    sum += f;
-                    busy += 1;
-                }
-                Some(File::Failed(why)) => failed = Some(why.clone()),
-                _ => {}
-            }
-        }
-    });
-    if busy > 0 {
-        let done = (sum + (ids.len() - busy) as f32) / ids.len().max(1) as f32;
-        ui.painter().rect_filled(pic, 3.0, Color32::from_black_alpha(120));
-        let bar = Rect::from_min_max(pos2(pic.min.x + 8.0, pic.center().y - 2.0), pos2(pic.max.x - 8.0, pic.center().y + 2.0));
-        ui.painter().rect_filled(bar, 2.0, Color32::from_white_alpha(60));
-        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done, bar.height())), 2.0, Color32::WHITE);
+    let state = coming(&ids);
+    if let Coming::Loading(done) = state {
+        loading_bar(ui, pic, done);
         app.auto.add(&format!("genuju.loading.{}", tile.id()), pic, "Loading");
-    } else if let Some(why) = failed {
+    } else if let Coming::Failed(why) = state {
         ui.painter().rect_filled(pic, 3.0, Color32::from_black_alpha(190));
         let g = ui.painter().layout(why, Tokens::ui(10.5), Color32::WHITE, pic.width() - 10.0);
         ui.painter().with_clip_rect(pic.intersect(ui.clip_rect())).galley(pic.center() - g.size() / 2.0, g, Color32::WHITE);
@@ -975,11 +1207,11 @@ fn picked(tile: &Tile, selection: &[String], tiles: &[Tile]) -> Vec<(Vec<String>
     out
 }
 
-fn interactions(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, tile: &Tile, tiles: &[Tile]) {
+fn interactions(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, tile: &Tile, tiles: &[Tile], list: bool) {
     let resp = ui.interact(r, egui::Id::unique(("genuju-tile", tile.id())), Sense::click_and_drag());
     let selected = with(|s| s.selection.iter().any(|x| x == tile.id()));
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, tile.title()));
-    if resp.hovered() && !selected {
+    if resp.hovered() && !selected && !list {
         let pic = Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - NAME));
         ui.painter().rect_stroke(pic, 3.0, Stroke::new(1.0, app.tokens.text_dim), StrokeKind::Inside);
     }
@@ -1078,6 +1310,28 @@ mod tests {
         assert_eq!(path.matches('/').count(), 3, "the title can't add folders: {path}");
         assert_eq!(asset_of("/files/abc123/x.mp4"), None);
         assert_eq!(asset_of("/genuju//x.mp4"), None);
+    }
+
+    #[test]
+    fn tiles_sort_by_age_or_by_name_as_people_read_it() {
+        let named = |names: &[&str]| -> Vec<Tile> { names.iter().map(|n| Tile::Item(HostItem { title: (*n).into(), ..item(n) })).collect() };
+        let titles = |tiles: &[Tile]| tiles.iter().map(|t| t.title().to_owned()).collect::<Vec<_>>();
+        let sent = ["take 10", "Beach", "Take 2", "apple"];
+        let sorted = |sort| {
+            let mut tiles = named(&sent);
+            sort_tiles(&mut tiles, sort);
+            titles(&tiles)
+        };
+        assert_eq!(sorted(Sort::Newest), sent);
+        assert_eq!(sorted(Sort::Oldest), ["apple", "Take 2", "Beach", "take 10"]);
+        assert_eq!(sorted(Sort::Name), ["apple", "Beach", "Take 2", "take 10"]);
+        assert!(Sort::ALL.iter().all(|s| Sort::from_key(s.key()) == Some(*s)));
+    }
+
+    #[test]
+    fn a_kept_size_out_of_range_is_brought_back_in() {
+        set_look(Look { size: 9000.0, list: true, sort: Sort::Name });
+        assert_eq!(with(|s| s.look), Look { size: 256.0, list: true, sort: Sort::Name });
     }
 
     #[test]
