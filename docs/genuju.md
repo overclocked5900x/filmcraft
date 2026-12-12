@@ -18,6 +18,7 @@ Where upstream's files call them (one to a few lines each):
 | `crates/ui-egui/src/lib.rs` | the module |
 | `crates/ui-egui/src/dock.rs` | `PanelKind::GenUju`, its title, and `add_panel` on a workspace's layout |
 | `crates/ui-egui/src/panels.rs` | draws the panel |
+| `crates/ui-egui/src/header.rs` | on a narrow bar the workspace name and the Discord button make way, so they don't cover the menus |
 | `crates/ui-egui/src/app/frame.rs` | `before_panels`, `after_panels` |
 | `crates/ui-egui/src/app/files.rs` | tells a Save a Copy from a Save As |
 | `crates/ui-egui/src/menus.rs` | File › Open from GenUju…, its command, and no "Saved" before it is stored |
