@@ -220,6 +220,9 @@ struct State {
     assets: Vec<HostItem>,
     elements: Vec<HostElement>,
     thumbs: HashMap<String, Thumb>,
+    /// When the refresh button was pressed (egui's clock), while its icon turns, and whether the page has answered.
+    refreshing: Option<f64>,
+    refreshed: bool,
     clock: u64,
     files: BTreeMap<String, File>,
     requests: Vec<Request>,
@@ -260,6 +263,7 @@ pub fn hosted() -> bool {
 pub fn set_library(feed: Feed, assets: Vec<HostItem>, elements: Vec<HostElement>) {
     with(|s| {
         s.feed = feed;
+        s.refreshed = true;
         if feed == Feed::Ready {
             s.assets = assets;
             s.elements = elements;
@@ -805,10 +809,59 @@ fn sort_tiles(tiles: &mut [Tile], sort: Sort) {
     }
 }
 
+/// The shortest and longest the refresh icon turns, in seconds: long enough to be seen, and not for ever when the
+/// page never answers.
+const TURN_MIN: f64 = 0.6;
+const TURN_MAX: f64 = 15.0;
+
+/// Whether the refresh icon still turns `passed` seconds after the click.
+fn turning(passed: f64, answered: bool) -> bool {
+    passed < TURN_MIN || (!answered && passed < TURN_MAX)
+}
+
+/// Asks the page for the lists again, and for the pictures it had none of. The icon (a circle with an arrow head)
+/// turns until they are here; what is on show stays meanwhile.
+fn refresh_button(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect) {
+    let t = app.tokens;
+    let label = tl!("Refresh");
+    let resp = ui.interact(r, egui::Id::unique("genuju-refresh"), Sense::click()).on_hover_text(label);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    app.auto.add("genuju.refresh", r, "Refresh");
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 3.0, t.hover);
+    }
+    let now = ui.input(|i| i.time);
+    let passed = with(|s| {
+        if s.refreshing.is_some_and(|at| !turning(now - at, s.refreshed)) {
+            s.refreshing = None;
+        }
+        s.refreshing.map(|at| now - at)
+    });
+    let turn = passed.map_or(0.0, |p| (p * std::f64::consts::TAU / 0.9) as f32);
+    let (c, radius) = (r.center(), 4.6);
+    let at = |angle: f32, distance: f32| c + vec2(angle.cos(), angle.sin()) * distance;
+    let (from, to) = (turn - 0.2, turn + 4.9);
+    let arc: Vec<Pos2> = (0..=24).map(|i| at(from + (to - from) * i as f32 / 24.0, radius)).collect();
+    ui.painter().add(egui::Shape::line(arc, egui::Stroke::new(1.25, t.icon)));
+    let head = vec![at(to - 0.05, radius - 2.6), at(to - 0.05, radius + 2.6), at(to + 0.75, radius)];
+    ui.painter().add(egui::Shape::convex_polygon(head, t.icon, egui::Stroke::NONE));
+    if passed.is_some() {
+        ui.ctx().request_repaint();
+    } else if resp.clicked() {
+        with(|s| {
+            s.refreshing = Some(now);
+            s.refreshed = false;
+            s.thumbs.retain(|_, t| !matches!(t, Thumb::None));
+            s.requests.push(Request::Reload);
+        });
+        ui.ctx().request_repaint();
+    }
+}
+
 /// Height of the footer, as the Project panel's.
 const FOOTER: f32 = 32.0;
 
-/// List or icons, the size slider and Sort, laid out as the Project panel's footer.
+/// List or icons, the size slider, Sort and Refresh, laid out as the Project panel's footer.
 fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
     let t = app.tokens;
     let before = with(|s| s.look);
@@ -830,7 +883,7 @@ fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
         }
         x += 28.0;
     }
-    let sr = Rect::from_min_size(pos2(x + 8.0, bar.min.y + 8.0), vec2((bar.width() - 120.0).clamp(40.0, 120.0), 16.0));
+    let sr = Rect::from_min_size(pos2(x + 8.0, bar.min.y + 8.0), vec2((bar.width() - 148.0).clamp(40.0, 120.0), 16.0));
     let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(sr).id_salt("genuju-size"));
     let slider = crate::widgets::accessible_name(sui.put(sr, egui::Slider::new(&mut look.size, SIZES).show_value(false)), tl!("Zoom"));
     app.auto.add("genuju.size", sr, "Zoom");
@@ -852,6 +905,7 @@ fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
             }
         }
     });
+    refresh_button(app, ui, Rect::from_min_size(pos2(r.max.x + 2.0, r.min.y), vec2(24.0, 22.0)));
     // Told to the page once a drag of the slider is over, not on every step of it.
     let settled = !escaped && (slider.drag_stopped() || (look != before && !slider.dragged()));
     with(|s| {
@@ -1326,6 +1380,14 @@ mod tests {
         assert_eq!(sorted(Sort::Oldest), ["apple", "Take 2", "Beach", "take 10"]);
         assert_eq!(sorted(Sort::Name), ["apple", "Beach", "Take 2", "take 10"]);
         assert!(Sort::ALL.iter().all(|s| Sort::from_key(s.key()) == Some(*s)));
+    }
+
+    #[test]
+    fn the_refresh_icon_turns_until_the_page_answers_but_is_always_seen() {
+        assert!(turning(0.1, true));
+        assert!(!turning(1.0, true));
+        assert!(turning(1.0, false));
+        assert!(!turning(16.0, false));
     }
 
     #[test]
