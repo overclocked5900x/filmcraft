@@ -2,8 +2,9 @@
 //! person's videos, pictures and sounds and of their Elements, thumbnails for the ones in sight, and the files
 //! themselves when they are wanted. With no hosting page none of this shows and the app is unchanged.
 //!
-//! The page's messages arrive through the web shell (`apps/filmcraft-web/src/genuju.rs`); this module holds what
-//! they said, draws the GenUju panel and puts what is picked in it into the project:
+//! The page's messages arrive through the web shell (`apps/filmcraft-web/src/genuju.rs`), or in GenUju's desktop build
+//! through the GenUju app (`apps/filmcraft/src/genuju.rs`), where files and projects are plain files on the computer;
+//! this module holds what they said, draws the GenUju panel and puts what is picked in it into the project:
 //!
 //! - A drag or a double-click asks the page for the files at once. The drop only remembers where the files go (a
 //!   [`Job`]); they are imported and placed there as soon as they have arrived.
@@ -81,6 +82,8 @@ pub enum Feed {
     Loading,
     Ready,
     Failed,
+    /// Desktop: GenUju isn't running, or nobody is signed in there.
+    Away,
 }
 
 /// The order of the panel's files and Elements. The page sends them newest first.
@@ -156,7 +159,7 @@ pub enum Request {
 enum File {
     /// Asked for; the fraction that has arrived.
     Loading(f32),
-    /// In the web app's file table at this path.
+    /// At this path: in the web app's file table, or on the computer.
     Ready(String),
     Failed(String),
 }
@@ -216,6 +219,10 @@ enum Shelf {
 #[derive(Default)]
 struct State {
     hosted: bool,
+    /// Runs on the computer; called once a frame.
+    pump: Option<Pump>,
+    /// Desktop: which asset each file brought here is, by [`place_key`]. The web's paths say it themselves.
+    places: HashMap<String, String>,
     feed: Feed,
     assets: Vec<HostItem>,
     elements: Vec<HostElement>,
@@ -239,6 +246,8 @@ struct State {
     saving_copy: bool,
 }
 
+type Pump = Box<dyn FnMut(&egui::Context)>;
+
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
@@ -257,6 +266,47 @@ pub fn set_hosted() {
 /// Whether a page hosts the app.
 pub fn hosted() -> bool {
     with(|s| s.hosted)
+}
+
+/// GenUju's desktop build: the panel is there from the start, and `pump` hands over what has arrived and passes the
+/// requests on. Files and projects are on the computer, so saving is the app's own.
+pub fn set_desktop(pump: Pump) {
+    with(|s| (s.hosted, s.pump, s.feed) = (true, Some(pump), Feed::Away));
+}
+
+/// GenUju's desktop build runs this.
+pub fn desktop() -> bool {
+    with(|s| s.pump.is_some())
+}
+
+/// GenUju was closed, or its person signed out: the panel empties and what was on its way stops.
+pub fn clear_host() {
+    with(|s| {
+        (s.feed, s.refreshed, s.open_element) = (Feed::Away, true, None);
+        s.assets.clear();
+        s.elements.clear();
+        s.thumbs.clear();
+        s.selection.clear();
+        for file in s.files.values_mut().filter(|f| matches!(f, File::Loading(_))) {
+            *file = File::Failed("GenUju was closed".into());
+        }
+    });
+}
+
+/// A path as it is compared: Windows writes one file's in several ways.
+fn place_key(path: &str) -> String {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    if cfg!(windows) { path.replace('\\', "/").to_lowercase() } else { path.to_owned() }
+}
+
+/// Desktop: the file at `path` is this asset's, in this project or in any other.
+pub fn set_place(path: &str, id: &str) {
+    with(|s| s.places.insert(place_key(path), id.to_owned()));
+}
+
+/// Whether the file at `path` is this asset's.
+fn is_asset(path: &str, id: &str) -> bool {
+    asset_of(path) == Some(id) || with(|s| !s.places.is_empty() && s.places.get(&place_key(path)).is_some_and(|i| i == id))
 }
 
 /// The page's lists, replacing what it sent before. A failed reload keeps the lists it already sent.
@@ -353,6 +403,11 @@ const OPEN_PROJECTS: &str = "file.openFromHost";
 
 /// File ▸ Open from GenUju…, after Open Project….
 pub fn menu_items(items: &mut Vec<crate::menus::MenuItem>) {
+    if desktop() {
+        // GenUju's app updates it.
+        items.retain(|i| i.id != "app.checkForUpdates");
+        return;
+    }
     if !hosted() {
         return;
     }
@@ -370,7 +425,7 @@ pub fn menu_items(items: &mut Vec<crate::menus::MenuItem>) {
 
 /// Runs this module's menu command: `None` for every other command.
 pub fn command(id: &str) -> Option<Result<Value, String>> {
-    (id == OPEN_PROJECTS && hosted()).then(|| {
+    (id == OPEN_PROJECTS && hosted() && !desktop()).then(|| {
         with(|s| s.requests.push(Request::OpenProjects));
         Ok(json!({"dialog": "open"}))
     })
@@ -426,6 +481,11 @@ pub fn timeline_point(app: &FilmcraftApp, mut params: Value) {
 
 /// Before the panels draw: follow a drag out of the GenUju panel, show where it would land and take its drop.
 pub fn before_panels(app: &mut FilmcraftApp, ui: &egui::Ui) {
+    // Taken out while it runs: it calls this module.
+    if let Some(mut pump) = with(|s| s.pump.take()) {
+        pump(ui.ctx());
+        with(|s| s.pump = Some(pump));
+    }
     if !hosted() {
         return;
     }
@@ -581,14 +641,21 @@ fn job(app: &FilmcraftApp, ids: Vec<String>, element: Option<String>) -> Job {
 
 /// The project's item made from this asset.
 fn item_of(project: &Project, id: &str) -> Option<ItemId> {
-    project.items.values().find(|i| i.as_media().is_some_and(|m| matches!(&m.media, MediaRef::File { path } if asset_of(path) == Some(id)))).map(|i| i.id)
+    project.items.values().find(|i| i.as_media().is_some_and(|m| matches!(&m.media, MediaRef::File { path } if is_asset(path, id)))).map(|i| i.id)
 }
 
 /// Ask the page for the files that aren't here yet.
 fn fetch(app: &FilmcraftApp, ids: &[String]) {
+    let here: Vec<&String> = ids.iter().filter(|id| item_of(&app.session.project, id).is_some()).collect();
     with(|s| {
         for id in ids {
-            if item_of(&app.session.project, id).is_some() || matches!(s.files.get(id), Some(File::Ready(_) | File::Loading(_))) {
+            // On the computer the file may have been removed since.
+            let have = match s.files.get(id) {
+                Some(File::Ready(path)) => s.pump.is_none() || std::path::Path::new(path).is_file(),
+                Some(File::Loading(_)) => true,
+                _ => false,
+            };
+            if have || here.contains(&id) {
                 continue;
             }
             s.files.insert(id.clone(), File::Loading(0.0));
@@ -992,6 +1059,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let text = match feed {
             Feed::Loading => tl!("Loading…"),
             Feed::Failed => tl!("Your files could not be loaded."),
+            Feed::Away => tl!("Open GenUju and sign in to see your files here."),
             Feed::Ready if !needle.is_empty() => tl!("Nothing matches."),
             Feed::Ready => empty,
         };
@@ -1364,6 +1432,30 @@ mod tests {
         assert_eq!(path.matches('/').count(), 3, "the title can't add folders: {path}");
         assert_eq!(asset_of("/files/abc123/x.mp4"), None);
         assert_eq!(asset_of("/genuju//x.mp4"), None);
+    }
+
+    #[test]
+    fn a_file_on_the_computer_is_known_however_its_path_is_written() {
+        set_place(r"D:\GenUju\clips\Beach day.mp4", "v1");
+        assert!(is_asset(r"D:\GenUju\clips\Beach day.mp4", "v1"));
+        assert!(!is_asset(r"D:\GenUju\clips\Beach day.mp4", "v2"));
+        assert!(!is_asset(r"D:\GenUju\clips\Beach.mp4", "v1"));
+        if cfg!(windows) {
+            assert!(is_asset(r"\\?\d:\GenUju/clips\Beach day.mp4", "v1"));
+        }
+    }
+
+    #[test]
+    fn when_genuju_closes_the_panel_empties_and_jobs_stop_waiting() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        set_library(Feed::Ready, vec![item("a")], Vec::new());
+        add(&app, vec!["a".into()], None);
+        assert_eq!(take_requests(), [Request::Fetch("a".into())]);
+        let job = with(|s| s.jobs.pop()).unwrap();
+        assert!(!run(&mut app, &job));
+        clear_host();
+        assert!(run(&mut app, &job));
+        assert!(with(|s| s.assets.is_empty() && s.feed == Feed::Away));
     }
 
     #[test]

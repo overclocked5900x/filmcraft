@@ -3,12 +3,18 @@
 This is ArtCraft's FilmCraft with a small addition: run inside GenUju's page, it has a **GenUju** panel with the
 person's own files there, and Save asks that page where a project goes. Outside GenUju it behaves as upstream does.
 
+GenUju's desktop app installs a desktop build of it, made with the `genuju` feature. It has the same panel, connected to
+that app; files come to a folder on the computer and projects are saved there as upstream does. The feature also gives it
+settings of its own (`GenUju/FilmCraft`), so it can sit beside ArtCraft's, and turns self-update off (GenUju's app does
+that). Without the feature a desktop build is upstream's.
+
 Kept small on purpose, so taking a new upstream version stays a short merge.
 
 Our files:
 
 - `crates/ui-egui/src/host_extras.rs`: the panel, its drags and its adds. Knows nothing about the web.
 - `apps/filmcraft-web/src/genuju.rs`: the messages with the page, and the save dialog. The message list is at its top.
+- `apps/filmcraft/src/genuju.rs`: the desktop build's connection. How messages are framed is at its top.
 - `docs/genuju.md`: this page.
 
 Where upstream's files call them (one to a few lines each):
@@ -24,6 +30,7 @@ Where upstream's files call them (one to a few lines each):
 | `crates/ui-egui/src/menus.rs` | File › Open from GenUju…, its command, and no "Saved" before it is stored |
 | `crates/ui-egui/src/native_dialogs.rs` | `run_dialog` on the web covers only the pickers the browser has |
 | `crates/ui-egui/src/panels/timeline/interact.rs` | a Timeline drop of files still on their way |
+| `apps/filmcraft/src/main.rs`, `Cargo.toml`, `build.rs` | the `genuju` feature |
 | `apps/filmcraft-web/src/lib.rs` | listen, install the dialogs, once a frame |
 | `apps/filmcraft-web/src/host.rs` | a project the page keeps goes to `genuju.rs`, not out as a download |
 | `apps/filmcraft-web/src/import.rs` | shared helpers; a project picked from disk asks where on its first Save |

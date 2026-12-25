@@ -69,6 +69,8 @@ fn main() {
 #[cfg(windows)]
 mod windows {
     pub fn embed_resources(nightly: bool, version: &str) {
+        // GenUju: its changed build doesn't claim to be ArtCraft's.
+        let genuju = std::env::var_os("CARGO_FEATURE_GENUJU").is_some();
         let mut res = winresource::WindowsResource::new();
         res.set_icon(super::build_channel::windows_icon_path(nightly))
             .set("ProductName", if nightly { "FilmCraft Nightly" } else { "FilmCraft" })
@@ -76,6 +78,9 @@ mod windows {
             .set("LegalCopyright", "Copyright (c) the FilmCraft contributors. MIT OR Apache-2.0.")
             .set("OriginalFilename", "filmcraft.exe")
             .set("InternalName", "filmcraft");
+        if genuju {
+            res.set("CompanyName", "GenUju").set("FileDescription", "FilmCraft, built by GenUju");
+        }
         if nightly {
             // The Launcher verifies the PE ProductVersion against the exact feed identity, not FileVersion.
             res.set("ProductVersion", version);

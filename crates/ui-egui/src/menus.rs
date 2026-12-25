@@ -846,7 +846,7 @@ fn parks_playhead(id: &str) -> bool {
 /// Tell the status bar where a project save went (File ▸ Save, Save As, Save a Copy).
 pub(crate) fn saved_status(app: &mut FilmcraftApp, id: &str, path: &str) {
     // the hosting page says where it went, once it is stored
-    if crate::host_extras::hosted() {
+    if crate::host_extras::hosted() && !crate::host_extras::desktop() {
         return;
     }
     match id {
