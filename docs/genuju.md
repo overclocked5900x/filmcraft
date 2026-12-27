@@ -4,7 +4,9 @@ This is ArtCraft's FilmCraft with a small addition: run inside GenUju's page, it
 person's own files there, and Save asks that page where a project goes. Outside GenUju it behaves as upstream does.
 
 GenUju's desktop app installs a desktop build of it, made with the `genuju` feature. It has the same panel, connected to
-that app; files come to a folder on the computer and projects are saved there as upstream does. The feature also gives it
+that app, and it opens and saves the person's GenUju projects through it. Such a project is worked on in a folder that
+app gives; its clips are files on the computer, and only the ones the person picks are uploaded. A project saved on this
+computer works as upstream's do. The feature also gives it
 settings of its own (`GenUju/FilmCraft`), so it can sit beside ArtCraft's, and turns self-update off (GenUju's app does
 that). Without the feature a desktop build is upstream's.
 
@@ -13,6 +15,9 @@ Kept small on purpose, so taking a new upstream version stays a short merge.
 Our files:
 
 - `crates/ui-egui/src/host_extras.rs`: the panel, its drags and its adds. Knows nothing about the web.
+- `crates/ui-egui/src/host_projects.rs`: desktop only, the projects on GenUju: open, save, a newer save elsewhere, older
+  versions, clips to upload. The message list is at its top. `host_projects/boxes.rs` draws its boxes and
+  `host_projects/tests.rs` tests it.
 - `apps/filmcraft-web/src/genuju.rs`: the messages with the page, and the save dialog. The message list is at its top.
 - `apps/filmcraft/src/genuju.rs`: the desktop build's connection. How messages are framed is at its top.
 - `docs/genuju.md`: this page.
@@ -21,13 +26,15 @@ Where upstream's files call them (one to a few lines each):
 
 | File | What |
 |---|---|
-| `crates/ui-egui/src/lib.rs` | the module |
+| `crates/ui-egui/src/lib.rs`, `Cargo.toml` | the modules; the project file crate |
 | `crates/ui-egui/src/dock.rs` | `PanelKind::GenUju`, its title, and `add_panel` on a workspace's layout |
 | `crates/ui-egui/src/panels.rs` | draws the panel |
 | `crates/ui-egui/src/header.rs` | on a narrow bar the workspace name and the Discord button make way, so they don't cover the menus |
 | `crates/ui-egui/src/app/frame.rs` | `before_panels`, `after_panels` |
-| `crates/ui-egui/src/app/files.rs` | tells a Save a Copy from a Save As |
-| `crates/ui-egui/src/menus.rs` | File › Open from GenUju…, its command, and no "Saved" before it is stored |
+| `crates/ui-egui/src/app/files.rs` | tells a Save a Copy from a Save As; asks where a project goes, and starts from the name typed there |
+| `crates/ui-egui/src/panels/clip_dialogs.rs` | "Save changes?" waits until GenUju has the project |
+| `crates/engine/src/export_tools.rs` | exports of a GenUju project go beside the program's other files |
+| `crates/ui-egui/src/menus.rs` | File › Open from GenUju… and Upload Clips to GenUju…, their commands, and no "Saved" before it is stored |
 | `crates/ui-egui/src/native_dialogs.rs` | `run_dialog` on the web covers only the pickers the browser has |
 | `crates/ui-egui/src/panels/timeline/interact.rs` | a Timeline drop of files still on their way |
 | `apps/filmcraft/src/main.rs`, `Cargo.toml`, `build.rs` | the `genuju` feature |

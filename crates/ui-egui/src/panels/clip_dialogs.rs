@@ -721,6 +721,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             d.remove::<bool>(egui::Id::unique("rename-name-focused"));
         });
     }
+    if crate::host_projects::going_on() {
+        action = Some("save");
+    }
     match action {
         Some("cancel") => {
             app.ui.clip_dialog = None;
@@ -741,6 +744,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             return;
         }
         Some("save") => {
+            if crate::host_projects::save_first(app, &d) {
+                return;
+            }
             if app.session.path.is_some() {
                 // the save failed: the prompt stays, with the reason in the status bar
                 if let Err(e) = app.session.execute("file.save", json!({})) {
@@ -800,7 +806,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
 
 /// Go on after the unsaved-changes prompt (Don't Save, or Save once it saved): close the project,
 /// then for Quit close the window; for Open open the chosen project instead of closing.
-fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) {
+pub(crate) fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) {
     let command = prompt.command.as_str();
     // Quit ▸ Don't Save discards the changes: closing the project also clears their recovery
     // snapshot, so the next launch doesn't offer them back. Open replaces the project only once
@@ -817,6 +823,7 @@ fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) 
     }
     if command == "file.open"
         && let Some(path) = prompt.params["path"].as_str()
+        && !crate::host_projects::open_marked(app, path)
     {
         match app.session.execute("file.open", json!({"path": path})) {
             Ok(_) => edit_after_open(app, prompt),

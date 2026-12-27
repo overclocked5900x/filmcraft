@@ -11,7 +11,7 @@
 //!   `file`    `{ id, path }`: GenUju has put the file on this computer
 //!   `places`  `{ files: [{ id, path }] }`: files it has put there before
 //!   `noHost`  nobody is signed in
-//! Projects are saved by FilmCraft itself, so none of the web build's messages about them are used.
+//! Projects kept on GenUju have messages of their own, listed in `crates/ui-egui/src/host_projects.rs`.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -22,13 +22,14 @@ use std::time::Duration;
 
 use filmcraft_engine::autosave;
 use filmcraft_ui_egui::host_extras::{self, Feed, HostElement, HostItem, Kind, Look, Request, Sort};
+use filmcraft_ui_egui::host_projects;
 use serde_json::{Value, json};
 
 const RETRY: Duration = Duration::from_secs(2);
 /// The most a message may hold, the most files in a list and the largest side of a thumbnail: a mistake there can't
 /// fill the memory.
 const MAX_JSON: usize = 32 << 20;
-const MAX_DATA: usize = 16 << 20;
+const MAX_DATA: usize = 64 << 20;
 const MAX_ITEMS: usize = 20_000;
 const MAX_SIDE: usize = 512;
 
@@ -98,7 +99,7 @@ fn connect() -> Option<TcpStream> {
     let port = u16::try_from(said.get("port")?.as_u64()?).ok()?;
     let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), RETRY).ok()?;
     let _ = stream.set_nodelay(true);
-    write(&mut stream, &json!({"kind": "hello", "key": said.get("key")?, "app": "filmcraft"}), &[]).ok()?;
+    write(&mut stream, &json!({"kind": "hello", "key": said.get("key")?, "app": "filmcraft", "projects": true}), &[]).ok()?;
     Some(stream)
 }
 
@@ -162,6 +163,11 @@ pub fn start(ctx: &egui::Context) {
                 let _ = out.send((message, Vec::new()));
             }
         }
+        for message in host_projects::take_messages() {
+            if let Some(out) = out.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                let _ = out.send(message);
+            }
+        }
     }));
 }
 
@@ -172,11 +178,15 @@ fn take(rx: &Receiver<Incoming>, ctx: &egui::Context) {
         any = true;
         let Some((message, data)) = message else {
             host_extras::clear_host();
+            host_projects::gone();
             continue;
         };
         let id = text(&message, "id");
         match message.get("kind").and_then(Value::as_str) {
-            Some("noHost") => host_extras::clear_host(),
+            Some("noHost") => {
+                host_extras::clear_host();
+                host_projects::gone();
+            }
             Some("library") => {
                 let feed = match message.get("state").and_then(Value::as_str) {
                     Some("ready") => Feed::Ready,
@@ -229,7 +239,7 @@ fn take(rx: &Receiver<Incoming>, ctx: &egui::Context) {
                     host_extras::file_failed(&id, text(&message, "error").unwrap_or_default());
                 }
             }
-            _ => {}
+            _ => host_projects::receive(message, data),
         }
     }
     if any {
@@ -293,7 +303,14 @@ mod tests {
     #[test]
     fn a_message_of_any_shape_is_taken_without_harm() {
         let (tx, rx) = channel();
-        for message in [json!({}), json!([]), json!({"kind": 3}), json!({"kind": "file"}), json!({"kind": "thumb", "id": "a", "w": 1e9, "h": 4}), json!({"kind": "library", "assets": 1})] {
+        for message in [
+            json!({}),
+            json!([]),
+            json!({"kind": 3}),
+            json!({"kind": "file"}),
+            json!({"kind": "thumb", "id": "a", "w": 1e9, "h": 4}),
+            json!({"kind": "library", "assets": 1}),
+        ] {
             tx.send(Some((message, vec![1]))).unwrap();
         }
         tx.send(None).unwrap();

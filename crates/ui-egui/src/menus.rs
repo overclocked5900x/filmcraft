@@ -247,7 +247,7 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance);
-    if let Some(r) = crate::host_extras::command(id) {
+    if let Some(r) = crate::host_extras::command(app, id) {
         return r;
     }
     if let Some(command) = export_preview_command(app, id, &params) {
@@ -846,7 +846,7 @@ fn parks_playhead(id: &str) -> bool {
 /// Tell the status bar where a project save went (File ▸ Save, Save As, Save a Copy).
 pub(crate) fn saved_status(app: &mut FilmcraftApp, id: &str, path: &str) {
     // the hosting page says where it went, once it is stored
-    if crate::host_extras::hosted() && !crate::host_extras::desktop() {
+    if (crate::host_extras::hosted() && !crate::host_extras::desktop()) || crate::host_projects::at_home(app, id) {
         return;
     }
     match id {

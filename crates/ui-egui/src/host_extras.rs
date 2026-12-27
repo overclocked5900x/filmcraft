@@ -269,7 +269,7 @@ pub fn hosted() -> bool {
 }
 
 /// GenUju's desktop build: the panel is there from the start, and `pump` hands over what has arrived and passes the
-/// requests on. Files and projects are on the computer, so saving is the app's own.
+/// requests on. Files are on the computer; projects are there or on GenUju (`host_projects`).
 pub fn set_desktop(pump: Pump) {
     with(|s| (s.hosted, s.pump, s.feed) = (true, Some(pump), Feed::Away));
 }
@@ -294,7 +294,7 @@ pub fn clear_host() {
 }
 
 /// A path as it is compared: Windows writes one file's in several ways.
-fn place_key(path: &str) -> String {
+pub(crate) fn place_key(path: &str) -> String {
     let path = path.strip_prefix(r"\\?\").unwrap_or(path);
     if cfg!(windows) { path.replace('\\', "/").to_lowercase() } else { path.to_owned() }
 }
@@ -302,6 +302,11 @@ fn place_key(path: &str) -> String {
 /// Desktop: the file at `path` is this asset's, in this project or in any other.
 pub fn set_place(path: &str, id: &str) {
     with(|s| s.places.insert(place_key(path), id.to_owned()));
+}
+
+/// The asset the file at `path` is, when it is one.
+pub(crate) fn asset_at(path: &str) -> Option<String> {
+    asset_of(path).map(str::to_owned).or_else(|| with(|s| s.places.get(&place_key(path)).cloned()))
 }
 
 /// Whether the file at `path` is this asset's.
@@ -406,6 +411,7 @@ pub fn menu_items(items: &mut Vec<crate::menus::MenuItem>) {
     if desktop() {
         // GenUju's app updates it.
         items.retain(|i| i.id != "app.checkForUpdates");
+        crate::host_projects::menu_items(items);
         return;
     }
     if !hosted() {
@@ -424,8 +430,11 @@ pub fn menu_items(items: &mut Vec<crate::menus::MenuItem>) {
 }
 
 /// Runs this module's menu command: `None` for every other command.
-pub fn command(id: &str) -> Option<Result<Value, String>> {
-    (id == OPEN_PROJECTS && hosted() && !desktop()).then(|| {
+pub fn command(app: &FilmcraftApp, id: &str) -> Option<Result<Value, String>> {
+    if desktop() {
+        return crate::host_projects::command(app, id);
+    }
+    (id == OPEN_PROJECTS && hosted()).then(|| {
         with(|s| s.requests.push(Request::OpenProjects));
         Ok(json!({"dialog": "open"}))
     })
@@ -589,6 +598,9 @@ pub fn after_panels(app: &mut FilmcraftApp, ctx: &egui::Context) {
         waiting.append(&mut s.jobs);
         s.jobs = waiting;
     });
+    if desktop() {
+        crate::host_projects::frame(app, ctx);
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ into the project

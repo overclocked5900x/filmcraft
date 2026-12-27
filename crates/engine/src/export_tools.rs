@@ -411,6 +411,12 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
 /// home directory, else the temporary directory.
 pub fn default_export_dir(s: &Session) -> PathBuf {
     if let Some(d) = s.path.as_deref().and_then(|p| Path::new(p).parent()).filter(|d| !d.as_os_str().is_empty()) {
+        // GenUju: a project kept there has a working folder of its own, two below the one films go to.
+        if d.join("genuju.json").is_file()
+            && let Some(films) = d.parent().and_then(Path::parent)
+        {
+            return films.to_path_buf();
+        }
         return d.to_path_buf();
     }
     if cfg!(target_arch = "wasm32") {
