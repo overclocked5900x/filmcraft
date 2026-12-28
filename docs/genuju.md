@@ -6,7 +6,8 @@ person's own files there, and Save asks that page where a project goes. Outside 
 GenUju's desktop app installs a desktop build of it, made with the `genuju` feature. It has the same panel, connected to
 that app, and it opens and saves the person's GenUju projects through it. Such a project is worked on in a folder that
 app gives; its clips are files on the computer, and only the ones the person picks are uploaded. A project saved on this
-computer works as upstream's do. The feature also gives it
+computer works as upstream's do. The panel's lower lines say where the open project is and which of its clips are only
+on this computer, with a button that uploads those. The feature also gives it
 settings of its own (`GenUju/FilmCraft`), so it can sit beside ArtCraft's, and turns self-update off (GenUju's app does
 that). Without the feature a desktop build is upstream's.
 

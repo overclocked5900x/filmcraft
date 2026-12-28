@@ -156,7 +156,7 @@ pub fn start(ctx: &egui::Context) {
                 Request::Fetch(id) => json!({"kind": "fetch", "id": id}),
                 Request::Cancel(id) => json!({"kind": "cancel", "id": id}),
                 Request::Look(look) => json!({"kind": "look", "list": look.list, "size": look.size, "sort": look.sort.key()}),
-                Request::OpenProjects => continue,
+                Request::OpenProjects | Request::UploadClips => continue,
             };
             // Closed meanwhile: `clear_host` has ended or will end what waits for it.
             if let Some(out) = out.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {

@@ -5,20 +5,24 @@
 //!
 //! What is sent isn't the working file as it is: its clips are named by the asset they are ([`outgoing`]), so the project
 //! opens on the site and on any computer. On opening they become files here again ([`incoming`]). Clips that are only on
-//! this computer stay named by their place on it, and are uploaded only when the person says so.
+//! this computer get a name of their own there ([`name_of`]), which stays theirs: the note says which file it is, so
+//! uploading one later attaches it to the project without another save. They are uploaded only when the person says so.
 //!
 //! The messages, all with an `ask` number the answers repeat. To GenUju (`kind`):
 //!   `projects`, `versions { id }`, `renameProject { id, name }`, `deleteProject { id }`, `latestProject { id }`,
-//!   `openProject { id, version? }`, `stopProject` (the ask to stop), `uploadClips { paths }`,
-//!   `storeProject { id?, revision, name, media: [{ path, assetId }] }` with the project's bytes
+//!   `openProject { id, version? }`, `stopProject` (the ask to stop),
+//!   `uploadClips { paths, attach?: { id, names: [{ file, path }] } }` (attach: to this project as it is stored),
+//!   `storeProject { id?, revision, name, media: [{ path, assetId }], away: [{ path, here }] }` with the project's bytes
 //! From it:
 //!   `host { projects }`           it keeps projects for this person
 //!   `openAsked { id }`            opened from GenUju's own window
-//!   `projects { projects: [{ id, name, when }] }`, `versions { id, versions: [{ revision, when, by? }] }`
-//!   `latest { revision, name }`
+//!   `projects { projects: [{ id, name, when, clips }] }`, `versions { id, versions: [{ revision, when, by? }] }`
+//!   `latest { revision, name, ago, from?, away: [{ path, where? }] }`: `ago` in seconds, `from` the computer it was
+//!                                 saved on, `where` the one a clip GenUju doesn't have is on
 //!   `doing { text }`              how far it is
-//!   `project { id, revision, name, folder, files: [{ path, assetId, file? }], note? }` with the project's bytes
-//!   `clip { path, id }`           this clip is in Assets now
+//!   `project { id, revision, name, folder, files: [{ path, assetId, file? }], ago, from?, away, note? }` with the
+//!                                 project's bytes
+//!   `clip { path, id }`           this clip is in Assets now; without an `ask` it was uploaded from GenUju's own window
 //!   `clipsDone`, `stored { id, revision, folder, name }`
 //!   `failed { error, newer?: { when, by? } }` for any of them
 
@@ -64,6 +68,8 @@ struct Home {
     kept: Vec<String>,
     /// How the project on GenUju names each file here that came with it, and the asset it is.
     files: BTreeMap<String, (String, Option<String>)>,
+    /// How it names each file that only this computer has.
+    here: BTreeMap<String, String>,
 }
 
 impl Home {
@@ -84,6 +90,7 @@ impl Home {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().map(|f| (s(f, "here"), (s(f, "path"), f.get("assetId").and_then(Value::as_str).map(str::to_owned)))).collect())
                 .unwrap_or_default(),
+            here: named(&v).into_iter().map(|(path, file)| (file, path)).collect(),
         };
         // A project saved beside it under another name is this computer's own.
         (!home.id.is_empty() && project.file_name()?.to_string_lossy().eq_ignore_ascii_case(&home.file)).then_some(home)
@@ -91,7 +98,9 @@ impl Home {
 
     fn write(&self, folder: &Path) -> Result<(), String> {
         let files: Vec<Value> = self.files.iter().map(|(here, (path, asset))| json!({"here": here, "path": path, "assetId": asset})).collect();
+        let here: Vec<Value> = self.here.iter().map(|(file, path)| json!({"path": path, "file": file})).collect();
         let v = json!({
+            "here": here,
             "id": self.id, "revision": self.revision, "name": self.name, "file": self.file,
             "unsent": self.unsent, "older": self.older, "kept": self.kept, "files": files,
         });
@@ -100,12 +109,19 @@ impl Home {
     }
 }
 
+/// The files a note names that only this computer has, by the project's name for each.
+fn named(note: &Value) -> HashMap<String, String> {
+    rows(note, "here").iter().filter_map(|c| Some((text(c, "path")?, text(c, "file")?))).collect()
+}
+
 /// One project in the list, and one earlier save.
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
     id: String,
     name: String,
     when: String,
+    /// Where its clips are.
+    clips: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct Older {
@@ -196,8 +212,8 @@ enum Step {
     Opening {
         older: bool,
     },
-    /// Then the project itself.
-    Uploading(Target),
+    /// Then the project itself; without one the clips are only attached to it as it is stored.
+    Uploading(Option<Target>),
     Storing {
         target: Target,
         revision: u64,
@@ -243,8 +259,27 @@ struct State {
     direct: bool,
     /// The name typed for it.
     typed: Option<String>,
-    /// For the menu: whether any clip is only here, and the project and revision that was looked at for.
-    local: (bool, u64, u64),
+    /// GenUju's names for files that only this computer has, by [`host::place_key`].
+    names: HashMap<String, String>,
+    /// When the project on GenUju was saved, and on which computer.
+    saved: Option<(SystemTime, Option<String>)>,
+    /// Where the clips are that neither GenUju nor this computer has, by the project's name for each.
+    places: HashMap<String, Option<String>>,
+    /// Its clips counted, for the project and revision that was looked at. `None`: to be counted.
+    count: Option<(Count, u64, u64)>,
+}
+
+/// The open project's clips by where they are.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Count {
+    total: usize,
+    /// Not on GenUju, and how many of those are files here.
+    away: usize,
+    here: usize,
+    /// The one other computer that has all the away ones, when it is known.
+    place: Option<String>,
+    /// The ones Assets takes.
+    takes: Vec<String>,
 }
 
 thread_local! {
@@ -326,8 +361,27 @@ fn each_path(project: &mut Project, mut f: impl FnMut(&mut String)) {
     }
 }
 
-/// The project as it goes to GenUju, and which asset each of its clips is.
-fn outgoing(project: &Project, home: Option<&Home>, asset: impl Fn(&str) -> Option<String>) -> (Project, Vec<(String, String)>) {
+/// The name GenUju's project has for a file that only this computer has: nothing of where it is here, never the same for
+/// two files, and always the same for one.
+fn name_of(path: &str) -> String {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let new = || format!("/files/pc-{:016x}/{}", std::collections::hash_map::RandomState::new().build_hasher().finish(), safe(base(path)));
+    with(|s| s.names.entry(host::place_key(path)).or_insert_with(new).clone())
+}
+
+/// A project as it goes to GenUju.
+struct Outgoing {
+    project: Project,
+    /// Which asset each of its clips is.
+    media: Vec<(String, String)>,
+    /// The clips GenUju doesn't have, and whether the file is here.
+    away: Vec<(String, bool)>,
+}
+
+fn outgoing(project: &Project, home: Option<&Home>, asset: impl Fn(&str) -> Option<String>) -> Outgoing {
+    let clips: std::collections::HashSet<&String> =
+        project.items.values().filter_map(|i| i.as_media()).filter_map(|m| if let MediaRef::File { path } = &m.media { Some(path) } else { None }).collect();
+    let mut away = BTreeMap::new();
     let files: HashMap<String, &(String, Option<String>)> =
         home.map(|h| h.files.iter().map(|(here, to)| (host::place_key(here), to)).collect()).unwrap_or_default();
     let mut out = project.clone();
@@ -337,23 +391,45 @@ fn outgoing(project: &Project, home: Option<&Home>, asset: impl Fn(&str) -> Opti
             path.clone_from(stored);
             if let Some(id) = id {
                 media.insert(stored.clone(), id.clone());
+            } else {
+                away.insert(stored.clone(), false);
             }
         } else if let Some(id) = asset(path) {
-            *path = host::asset_path(&id, base(path));
+            // One that was only here when the project was stored keeps its name: an attached clip is found by it.
+            let known = with(|s| s.names.get(&host::place_key(path)).cloned());
+            *path = known.unwrap_or_else(|| host::asset_path(&id, base(path)));
             media.insert(path.clone(), id);
+        } else if !genuju_path(path) {
+            let stored = name_of(path);
+            if clips.contains(path) {
+                away.insert(stored.clone(), Path::new(path.as_str()).is_file());
+            }
+            *path = stored;
         }
     });
     out.saved_media_paths.clear();
-    (out, media.into_iter().collect())
+    Outgoing { project: out, media: media.into_iter().collect(), away: away.into_iter().collect() }
 }
 
 /// A project from GenUju with its clips where they are on this computer. One that couldn't be had gets a place in
 /// `missing` where there is no file, so it shows as missing and is still the same clip when the project goes back.
-fn incoming(project: &mut Project, got: &HashMap<String, (Option<String>, Option<String>)>, missing: &Path) -> BTreeMap<String, (String, Option<String>)> {
+/// `mine`: the files only this computer has.
+fn incoming(
+    project: &mut Project,
+    got: &HashMap<String, (Option<String>, Option<String>)>,
+    mine: &HashMap<String, String>,
+    missing: &Path,
+) -> BTreeMap<String, (String, Option<String>)> {
     let mut files = BTreeMap::new();
     let mut taken: HashMap<String, String> = HashMap::new();
     each_path(project, |path| {
         let (asset, here) = got.get(path).cloned().unwrap_or_default();
+        let own = mine.get(path).filter(|file| Path::new(file).is_file());
+        if let (None, None, Some(file)) = (&asset, &here, own) {
+            path.clone_from(file);
+            return;
+        }
+        let here = here.or_else(|| own.cloned());
         if here.is_none() && !genuju_path(path) {
             return; // a clip of some computer, perhaps this one
         }
@@ -427,7 +503,7 @@ pub fn menu_items(items: &mut Vec<crate::menus::MenuItem>) {
         items.insert(at + 1, item);
     };
     add("file.open", OPEN, tl!("Open from GenUju…"), true);
-    add("file.saveCopy", UPLOAD, tl!("Upload Clips to GenUju…"), with(|s| s.ready && s.home.is_some() && s.local.0));
+    add("file.saveCopy", UPLOAD, tl!("Upload Clips to GenUju…"), with(|s| s.ready && s.home.is_some() && s.count.as_ref().is_some_and(|c| c.0.here > 0)));
 }
 
 /// Runs one of this module's menu commands: `None` for every other command.
@@ -538,11 +614,126 @@ pub fn frame(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     let now = (app.session.document_epoch, app.session.revision);
-    if with(|s| s.home.is_some() && (s.local.1, s.local.2) != now) {
-        let any = !local_paths(&app.session.project, with(|s| s.home.clone()).as_ref(), true).is_empty();
-        with(|s| s.local = (any, now.0, now.1));
+    if with(|s| s.home.is_some() && s.count.as_ref().is_none_or(|c| (c.1, c.2) != now)) {
+        let count = count(&app.session.project, with(|s| s.home.clone()).as_ref());
+        with(|s| s.count = Some((count, now.0, now.1)));
     }
     boxes::show(app, ctx);
+}
+
+/// The project's clips by where they are.
+fn count(project: &Project, home: Option<&Home>) -> Count {
+    let files: HashMap<String, &(String, Option<String>)> =
+        home.map(|h| h.files.iter().map(|(here, to)| (host::place_key(here), to)).collect()).unwrap_or_default();
+    let mut all: Vec<&String> =
+        project.items.values().filter_map(|i| i.as_media()).filter_map(|m| if let MediaRef::File { path } = &m.media { Some(path) } else { None }).collect();
+    all.sort();
+    all.dedup();
+    let mut out = Count { total: all.len(), ..Count::default() };
+    let mut places = Vec::new();
+    for path in all {
+        match files.get(&host::place_key(path)) {
+            Some((_, Some(_))) => {}
+            Some((stored, None)) => {
+                out.away += 1;
+                places.push(with(|s| s.places.get(stored).cloned().flatten()));
+            }
+            None if host::asset_at(path).is_some() => {}
+            None => {
+                out.away += 1;
+                if Path::new(path).is_file() { out.here += 1 } else { places.push(None) }
+            }
+        }
+    }
+    places.dedup();
+    if out.here == 0 && places.len() == 1 {
+        out.place = places.remove(0);
+    }
+    out.takes = local_clips(project, home, true).paths;
+    out
+}
+
+/// Where the clips are, in one line; the site's words (craftClipsLine in packages/shared).
+fn clips_line(c: &Count) -> String {
+    let (away, total) = (c.away, c.total);
+    if total == 0 {
+        return String::new();
+    }
+    if away == 0 {
+        return if total == 1 { tl!("Its clip is on GenUju").into() } else { tlf!("All {total} clips are on GenUju", total) };
+    }
+    let some = match (away == total, total) {
+        (true, 1) => tl!("Its clip").to_owned(),
+        (true, _) => tlf!("All {total} clips", total),
+        _ => tlf!("{away} of {total} clips", away, total),
+    };
+    match (c.here >= away, &c.place, away) {
+        (true, _, 1) => tlf!("{some} is only on this PC", some),
+        (true, _, _) => tlf!("{some} are only on this PC", some),
+        (_, Some(place), 1) => tlf!("{some} is only on {place}", some, place),
+        (_, Some(place), _) => tlf!("{some} are only on {place}", some, place),
+        (_, None, 1) => tlf!("{some} isn't on GenUju", some),
+        (_, None, _) => tlf!("{some} aren't on GenUju", some),
+    }
+}
+
+/// How long ago, in the site's words (formatRelative).
+fn ago(seconds: u64) -> String {
+    let (n, unit) = match seconds {
+        0..60 => return tl!("just now").into(),
+        60..3600 => (seconds / 60, "minute"),
+        3600..86_400 => (seconds / 3600, "hour"),
+        86_400..2_592_000 => (seconds / 86_400, "day"),
+        2_592_000..31_536_000 => (seconds / 2_592_000, "month"),
+        _ => (seconds / 31_536_000, "year"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+/// For the panel: where the open project is and where its clips are.
+pub fn home_line(app: &FilmcraftApp) -> host::HomeLine {
+    let Some(path) = app.session.path.clone() else { return host::HomeLine::default() };
+    with(|s| {
+        let Some(home) = &s.home else {
+            let folder = Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            return host::HomeLine { path, title: tl!("On this computer").into(), clips: folder, upload: false };
+        };
+        let title = match &s.saved {
+            _ if home.unsent => tl!("On GenUju, but not your last changes").into(),
+            Some((at, from)) => {
+                let when = ago(at.elapsed().map_or(0, |d| d.as_secs()));
+                match from {
+                    Some(from) => tlf!("On GenUju, saved {when} from {from}", when, from),
+                    None => tlf!("On GenUju, saved {when}", when),
+                }
+            }
+            None => tl!("On GenUju").into(),
+        };
+        let count = s.count.as_ref().map(|c| &c.0);
+        let clips = match &s.job {
+            Some(Job { step: Step::Uploading(_), text, .. }) => format!("{text}…"),
+            _ => count.map(clips_line).unwrap_or_default(),
+        };
+        host::HomeLine { path, title, clips, upload: s.ready && s.job.is_none() && count.is_some_and(|c| !c.takes.is_empty()) }
+    })
+}
+
+/// The panel's Upload: the clips that are only here go to Assets and belong to the project there. Nothing is saved.
+pub fn upload_clips(app: &mut FilmcraftApp) {
+    let takes = with(|s| s.count.as_ref().map(|c| c.0.takes.clone())).unwrap_or_default();
+    if !takes.is_empty() && with(|s| s.job.is_none()) {
+        upload(app, &takes, None);
+    }
+}
+
+/// What GenUju said about the project's last save.
+fn learn(m: &Value) {
+    let ago = m.get("ago").and_then(Value::as_u64);
+    let places = rows(m, "away").iter().filter_map(|c| Some((text(c, "path")?, text(c, "where")))).collect();
+    with(|s| {
+        s.saved = ago.and_then(|n| SystemTime::now().checked_sub(std::time::Duration::from_secs(n))).map(|at| (at, text(m, "from")));
+        (s.places, s.count) = (places, None);
+    });
 }
 
 /// What came in, and what was saved since the last frame.
@@ -577,13 +768,17 @@ fn look_at_document(app: &mut FilmcraftApp) {
         }
     }
     with(|s| {
+        if let Some(home) = &home {
+            s.names.extend(home.here.iter().map(|(file, path)| (host::place_key(file), path.clone())));
+        }
         s.known = app.session.saved_revision;
         s.stamp = now.1.as_deref().and_then(stamp);
         s.check = home.is_some();
         s.checking = None;
         s.home = home;
         s.seen = Some(now);
-        s.local = (false, 0, 0);
+        (s.saved, s.count) = (None, None);
+        s.places.clear();
         // A question about the project that was open.
         if matches!(s.showing, Some(Showing::Newer(_) | Showing::Clips(_) | Showing::Where(_))) {
             s.showing = None;
@@ -659,16 +854,23 @@ fn start(app: &mut FilmcraftApp, ask: u64, step: Step, text: String) {
     with(|s| s.job = Some(Job { ask, step, epoch: app.session.document_epoch, text }));
 }
 
-fn upload(app: &mut FilmcraftApp, paths: &[String], target: Target) {
-    let ask = ask("uploadClips", json!({"paths": paths}), Vec::new());
-    start(app, ask, Step::Uploading(target), tl!("Saving the clips to Assets").into());
+fn upload(app: &mut FilmcraftApp, paths: &[String], target: Option<Target>) {
+    let mut message = json!({"paths": paths});
+    if target.is_none()
+        && let Some(home) = with(|s| s.home.clone())
+    {
+        let names: Vec<Value> = paths.iter().map(|file| json!({"file": file, "path": name_of(file)})).collect();
+        message["attach"] = json!({"id": home.id, "names": names});
+    }
+    let ask = ask("uploadClips", message, Vec::new());
+    start(app, ask, Step::Uploading(target), tl!("Uploading").into());
 }
 
 /// Sends the project as it is now.
 fn store(app: &mut FilmcraftApp, target: Target) {
     look_at_document(app);
     let home = with(|s| s.home.clone());
-    let (mut project, media) = outgoing(&app.session.project, home.as_ref(), host::asset_at);
+    let Outgoing { mut project, media, away } = outgoing(&app.session.project, home.as_ref(), host::asset_at);
     if let Some(name) = match &target {
         Target::New { name, .. } => Some(name),
         Target::Same => home.as_ref().map(|h| &h.name),
@@ -678,13 +880,23 @@ fn store(app: &mut FilmcraftApp, target: Target) {
     let view = app.session.project_view();
     let bytes = filmcraft_format::encode_with_view(&project, Some(&view), false);
     let media: Vec<Value> = media.into_iter().map(|(path, asset)| json!({"path": path, "assetId": asset})).collect();
+    let away: Vec<Value> = away.into_iter().map(|(path, here)| json!({"path": path, "here": here})).collect();
+    if target == Target::Same {
+        let here = files_here(&app.session.project, home.as_ref());
+        change_note(app, |h| h.here = here);
+    }
     let message = match (&target, &home) {
-        (Target::New { name, .. }, _) => json!({"revision": 0, "name": name, "media": media}),
-        (Target::Same, Some(h)) => json!({"id": h.id, "revision": h.revision, "name": h.name, "media": media}),
+        (Target::New { name, .. }, _) => json!({"revision": 0, "name": name, "media": media, "away": away}),
+        (Target::Same, Some(h)) => json!({"id": h.id, "revision": h.revision, "name": h.name, "media": media, "away": away}),
         (Target::Same, None) => return,
     };
     let ask = ask("storeProject", message, bytes);
     start(app, ask, Step::Storing { target, revision: app.session.revision }, tl!("Saving to GenUju").into());
+}
+
+/// The files only this computer has, and what the project on GenUju calls them.
+fn files_here(project: &Project, home: Option<&Home>) -> BTreeMap<String, String> {
+    local_paths(project, home, true).into_iter().map(|path| (path.clone(), name_of(&path))).collect()
 }
 
 /// A save or an opening didn't work: where the person is looking says why, and a waiting prompt is back.
@@ -790,6 +1002,13 @@ fn hear(app: &mut FilmcraftApp, ctx: &egui::Context, m: &Value, data: &[u8]) {
         list_answer(m, kind);
         return;
     }
+    if kind == "clip" && ask == 0 {
+        if let (Some(path), Some(id)) = (text(m, "path"), text(m, "id")) {
+            host::set_place(&path, &id);
+            with(|s| s.count = None);
+        }
+        return;
+    }
     let Some(job) = with(|s| s.job.take_if(|j| j.ask == ask)) else { return };
     match (kind, job.step.clone()) {
         ("doing", _) => {
@@ -801,9 +1020,20 @@ fn hear(app: &mut FilmcraftApp, ctx: &egui::Context, m: &Value, data: &[u8]) {
             if let (Some(path), Some(id)) = (text(m, "path"), text(m, "id")) {
                 host::set_place(&path, &id);
             }
-            with(|s| s.job = Some(job));
+            with(|s| (s.job, s.count) = (Some(job), None));
         }
-        ("clipsDone", Step::Uploading(target)) => {
+        ("clipsDone", Step::Uploading(None)) => {
+            with(|s| s.showing = s.showing.take_if(|b| !matches!(b, Showing::Clips(_))));
+            if job.epoch == app.session.document_epoch {
+                let here = files_here(&app.session.project, with(|s| s.home.clone()).as_ref());
+                change_note(app, |h| h.here = here);
+            }
+            app.status(tl!("The clips are on GenUju"));
+            if with(|s| std::mem::take(&mut s.again)) {
+                save_same(app);
+            }
+        }
+        ("clipsDone", Step::Uploading(Some(target))) => {
             if job.epoch != app.session.document_epoch {
                 return;
             }
@@ -864,6 +1094,9 @@ fn latest(app: &mut FilmcraftApp, m: &Value, asked_at: u64) {
         change_note(app, |h| h.name = name);
     }
     let newest = m.get("revision").and_then(Value::as_u64).unwrap_or(0);
+    if newest == home.revision {
+        learn(m);
+    }
     let untouched = app.session.revision == asked_at && (!app.session.is_dirty() || home.older) && !home.unsent;
     if (newest > home.revision || home.older) && untouched && !busy && app.ui.clip_dialog.is_none() {
         open_marked(app, &format!("{MARK}{}", home.id));
@@ -890,12 +1123,22 @@ fn install(app: &mut FilmcraftApp, m: &Value, data: &[u8], older: bool) -> Resul
     let get = |name: &str| text(m, name).ok_or_else(|| tl!("This project could not be opened. Try again").to_string());
     let (id, name, folder) = (get("id")?, get("name")?, PathBuf::from(get("folder")?));
     let mut loaded = filmcraft_format::decode(data).map_err(|e| e.to_string())?;
-    let got: HashMap<String, (Option<String>, Option<String>)> =
+    let mut got: HashMap<String, (Option<String>, Option<String>)> =
         rows(m, "files").iter().filter_map(|f| Some((text(f, "path")?, (text(f, "assetId"), text(f, "file"))))).collect();
+    // One GenUju can't give right now, being prepared after its upload say, may be here all the same.
+    for (asset, file) in got.values_mut() {
+        if let (Some(asset), None) = (&asset, &file) {
+            *file = host::file_of(asset);
+        }
+    }
     // It may have been renamed since that save.
     loaded.project.name.clone_from(&name);
-    let files = incoming(&mut loaded.project, &got, &folder.join("missing"));
-    let missing = files.values().filter(|(path, _)| got.get(path).is_none_or(|g| g.1.is_none())).count();
+    let mine = std::fs::read(folder.join(NOTE)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|note| named(&note)).unwrap_or_default();
+    let nowhere = folder.join("missing");
+    let files = incoming(&mut loaded.project, &got, &mine, &nowhere);
+    let missing = files.keys().filter(|at| Path::new(at).starts_with(&nowhere)).count();
+    // Also the ones this version doesn't use: a newer one opened after it may.
+    let here = mine.into_iter().map(|(path, file)| (file, path)).collect();
     let bytes = filmcraft_format::encode_with_view(&loaded.project, loaded.view.as_ref(), false);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let kept = keep_unsent(app, &folder);
@@ -909,6 +1152,7 @@ fn install(app: &mut FilmcraftApp, m: &Value, data: &[u8], older: bool) -> Resul
         older,
         kept: kept.1,
         files,
+        here,
     };
     let path = folder.join(&file);
     filmcraft_format::atomic_write(&path, &bytes).map_err(|e| e.to_string())?;
@@ -920,6 +1164,7 @@ fn install(app: &mut FilmcraftApp, m: &Value, data: &[u8], older: bool) -> Resul
         None => tlf!("Opened {name} from GenUju", name),
     });
     look_at_document(app);
+    learn(m);
     // It has just come from there.
     with(|s| (s.check, s.again) = (false, false));
     Ok(missing)
@@ -963,6 +1208,18 @@ fn stored(app: &mut FilmcraftApp, ctx: &egui::Context, m: &Value, target: &Targe
     let done = tlf!("Saved to GenUju as {name}", name);
     // Another project is open by now, or this one was saved to this computer meanwhile.
     let other = epoch != app.session.document_epoch || (*target == Target::Same && with(|s| s.home.is_none()));
+    if matches!(target, Target::New { copy: true, .. })
+        && !other
+        && let Some(folder) = text(m, "folder")
+    {
+        // Opened later, the copy finds the files only this computer has.
+        let here = files_here(&app.session.project, with(|s| s.home.clone()).as_ref());
+        let note = Home { id: id.clone(), revision, name: name.clone(), file: format!("{}.fcproj", safe(&name)), here, ..Home::default() };
+        let folder = PathBuf::from(folder);
+        if let Err(e) = std::fs::create_dir_all(&folder).map_err(|e| e.to_string()).and_then(|()| note.write(&folder)) {
+            log::warn!("GenUju: {e}");
+        }
+    }
     if other || matches!(target, Target::New { copy: true, .. }) {
         app.status(if *target == Target::Same { tl!("Saved to GenUju").into() } else { done });
         go_on(app, ctx);
@@ -980,6 +1237,7 @@ fn stored(app: &mut FilmcraftApp, ctx: &egui::Context, m: &Value, target: &Targe
         std::mem::take(&mut s.again)
     });
     change_note(app, |h| (h.id, h.revision, h.unsent, h.older) = (id, revision, false, false));
+    with(|s| (s.saved, s.count) = (Some((SystemTime::now(), None)), None));
     app.status(done);
     if again {
         save_same(app);
@@ -995,9 +1253,10 @@ fn move_in(app: &mut FilmcraftApp, id: &str, name: &str, revision: u64, folder: 
     let old = with(|s| s.home.clone()).zip(app.session.path.clone());
     let project = &app.session.project;
     let kept = local_paths(project, old.as_ref().map(|(h, _)| h), true);
+    let here = files_here(project, old.as_ref().map(|(h, _)| h));
     let file = format!("{}.fcproj", safe(name));
     let files = old.as_ref().map(|(h, _)| h.files.clone()).unwrap_or_default();
-    let home = Home { id: id.to_owned(), revision, name: name.to_owned(), file: file.clone(), unsent: false, older: false, kept, files };
+    let home = Home { id: id.to_owned(), revision, name: name.to_owned(), file: file.clone(), unsent: false, older: false, kept, files, here };
     let path = folder.join(file);
     app.session.execute("file.saveAs", json!({"path": path.to_string_lossy()})).map_err(|e| e.to_string())?;
     home.write(&folder)?;
@@ -1027,8 +1286,14 @@ fn list_answer(m: &Value, kind: &str) {
         match kind {
             "projects" => {
                 l.error = None;
-                l.rows =
-                    Some(rows(m, "projects").iter().filter_map(|r| Some(Row { id: text(r, "id")?, name: text(r, "name")?, when: text(r, "when")? })).collect());
+                l.rows = Some(
+                    rows(m, "projects")
+                        .iter()
+                        .filter_map(|r| {
+                            Some(Row { id: text(r, "id")?, name: text(r, "name")?, when: text(r, "when")?, clips: text(r, "clips").unwrap_or_default() })
+                        })
+                        .collect(),
+                );
             }
             "versions" => {
                 l.versions = Some(

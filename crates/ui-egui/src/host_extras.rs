@@ -152,6 +152,19 @@ pub enum Request {
     OpenProjects,
     /// Remember how the panel shows its files.
     Look(Look),
+    /// The open project's clips that are only in this browser go to the person's Assets.
+    UploadClips,
+}
+
+/// The panel's two lines about the open project: where it is, and where its clips are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HomeLine {
+    /// The project it is about.
+    pub path: String,
+    pub title: String,
+    pub clips: String,
+    /// Some of them can be uploaded from here.
+    pub upload: bool,
 }
 
 /// Where one asset's file is.
@@ -221,8 +234,8 @@ struct State {
     hosted: bool,
     /// Runs on the computer; called once a frame.
     pump: Option<Pump>,
-    /// Desktop: which asset each file brought here is, by [`place_key`]. The web's paths say it themselves.
-    places: HashMap<String, String>,
+    /// Desktop: which asset each file brought here is, and its path, by [`place_key`]. The web's paths say it themselves.
+    places: HashMap<String, (String, String)>,
     feed: Feed,
     assets: Vec<HostItem>,
     elements: Vec<HostElement>,
@@ -238,6 +251,8 @@ struct State {
     /// A drop on the Timeline that waits for the Timeline to say which track and time it hit.
     dropped: Option<Job>,
     shelf: Shelf,
+    /// The web's; on the computer `host_projects` knows it.
+    home: Option<HomeLine>,
     open_element: Option<String>,
     query: String,
     selection: Vec<String>,
@@ -301,17 +316,22 @@ pub(crate) fn place_key(path: &str) -> String {
 
 /// Desktop: the file at `path` is this asset's, in this project or in any other.
 pub fn set_place(path: &str, id: &str) {
-    with(|s| s.places.insert(place_key(path), id.to_owned()));
+    with(|s| s.places.insert(place_key(path), (id.to_owned(), path.to_owned())));
 }
 
 /// The asset the file at `path` is, when it is one.
 pub(crate) fn asset_at(path: &str) -> Option<String> {
-    asset_of(path).map(str::to_owned).or_else(|| with(|s| s.places.get(&place_key(path)).cloned()))
+    asset_of(path).map(str::to_owned).or_else(|| with(|s| s.places.get(&place_key(path)).map(|(id, _)| id.clone())))
+}
+
+/// Desktop: a file on this computer that is this asset's.
+pub(crate) fn file_of(id: &str) -> Option<String> {
+    with(|s| s.places.values().find(|(i, path)| i == id && std::path::Path::new(path).is_file()).map(|(_, path)| path.clone()))
 }
 
 /// Whether the file at `path` is this asset's.
 fn is_asset(path: &str, id: &str) -> bool {
-    asset_of(path) == Some(id) || with(|s| !s.places.is_empty() && s.places.get(&place_key(path)).is_some_and(|i| i == id))
+    asset_of(path) == Some(id) || with(|s| !s.places.is_empty() && s.places.get(&place_key(path)).is_some_and(|(i, _)| i == id))
 }
 
 /// The page's lists, replacing what it sent before. A failed reload keeps the lists it already sent.
@@ -329,6 +349,11 @@ pub fn set_library(feed: Feed, assets: Vec<HostItem>, elements: Vec<HostElement>
 /// How the panel showed its files last time, as the page kept it.
 pub fn set_look(look: Look) {
     with(|s| s.look = Look { size: look.size.clamp(*SIZES.start(), *SIZES.end()), ..look });
+}
+
+/// Where the page keeps the open project, and its clips.
+pub fn set_home(home: HomeLine) {
+    with(|s| s.home = Some(home));
 }
 
 /// A thumbnail (RGBA, `size` pixels), or an empty one when the page has none.
@@ -937,6 +962,45 @@ fn refresh_button(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect) {
     }
 }
 
+/// Height of the lines about the open project, and the least a panel has to be to have them.
+const HOME: f32 = 42.0;
+const HOME_FROM: f32 = 190.0;
+
+/// Where the open project is and where its clips are, with a button for the ones that are only here.
+fn home_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect) {
+    let t = app.tokens;
+    let line =
+        if desktop() { Some(crate::host_projects::home_line(app)) } else { with(|s| s.home.clone()).filter(|h| app.session.path.as_deref() == Some(&*h.path)) }
+            .unwrap_or_default();
+    let title = match (line.title.is_empty(), app.session.path.is_some()) {
+        (false, _) => line.title.as_str(),
+        (true, true) => tl!("On this computer"),
+        (true, false) => tl!("Not saved yet"),
+    };
+    ui.painter().hline(bar.x_range(), bar.min.y, egui::Stroke::new(1.0, t.separator));
+    let b = Rect::from_min_size(pos2(bar.max.x - 74.0, bar.min.y + 9.0), vec2(66.0, 24.0));
+    let right = if line.upload { b.min.x - 8.0 } else { bar.max.x - 8.0 };
+    for (id, text, y, size, colour) in [("genuju.home", title, 5.0, 12.0, t.text), ("genuju.home.clips", line.clips.as_str(), 22.0, 11.5, t.text_dim)] {
+        if text.is_empty() {
+            continue;
+        }
+        let r = Rect::from_min_max(pos2(bar.min.x + 10.0, bar.min.y + y), pos2(right.max(bar.min.x + 40.0), bar.min.y + y + 16.0));
+        // Cut short, it shows whole when the pointer rests on it.
+        let label = egui::Label::new(egui::RichText::new(text).size(size).color(colour)).truncate().halign(egui::Align::LEFT);
+        ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(id)).add(label);
+        app.auto.add(id, r, text);
+    }
+    if line.upload {
+        let resp = ui.put(b, egui::Button::new(tl!("Upload"))).on_hover_text(tl!("Puts the clips in your Assets, so the project opens complete anywhere"));
+        app.auto.add("genuju.home.upload", b, "Upload");
+        if resp.clicked() {
+            if desktop() { crate::host_projects::upload_clips(app) } else { with(|s| s.requests.push(Request::UploadClips)) }
+        }
+    }
+    // "2 minutes ago" goes on.
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs(30));
+}
+
 /// Height of the footer, as the Project panel's.
 const FOOTER: f32 = 32.0;
 
@@ -1043,6 +1107,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     });
     sort_tiles(&mut tiles, look.sort);
     footer(app, ui, Rect::from_min_max(pos2(rect.min.x, rect.max.y - FOOTER), rect.max));
+    let mut end = rect.max.y - FOOTER;
+    if rect.height() >= HOME_FROM {
+        home_bar(app, ui, Rect::from_min_max(pos2(rect.min.x, end - HOME), pos2(rect.max.x, end)));
+        end -= HOME;
+    }
 
     // ---- an open Element: the way back and its name
     if let Some(id) = &open
@@ -1066,7 +1135,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         y += 26.0;
     }
 
-    let body = Rect::from_min_max(pos2(rect.min.x + 6.0, y), pos2(rect.max.x - 2.0, rect.max.y - FOOTER));
+    let body = Rect::from_min_max(pos2(rect.min.x + 6.0, y), pos2(rect.max.x - 2.0, end));
     if tiles.is_empty() {
         let text = match feed {
             Feed::Loading => tl!("Loading…"),

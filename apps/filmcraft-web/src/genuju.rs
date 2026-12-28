@@ -17,8 +17,9 @@
 //!   `needed`     `{ key }`                       the files asked for with `need` are in place, as far as there are any
 //!   `status`     `{ message }`                   a line for the status bar
 //!   `look`       `{ list, size, sort }`          how the panel showed its files last time
+//!   `home`       `{ path, name, title, clips, upload }` the panel's lines about this project: where it and its clips are
 //! From the app (`genuju-from-app`, `detail.kind`):
-//!   `reload`, `thumbs { ids }`, `fetch { id }`, `cancel { id }`, `openProjects`,
+//!   `reload`, `thumbs { ids }`, `fetch { id }`, `cancel { id }`, `openProjects`, `uploadClips`,
 //!   `look { list, size, sort: "newest"|"oldest"|"name" }` how the panel shows its files now: the page keeps it
 //!   `askSave { key, name, copy, media }`         a save dialog: the page answers with `saveAnswer`
 //!   `project { path, revision, document, bytes, media }` a project was written; `document`: it is the open one
@@ -152,6 +153,21 @@ fn receive(detail: &JsValue, ctx: &egui::Context) {
                 size: number(detail, "size").map_or(plain.size, |n| n as f32),
                 sort: text(detail, "sort").and_then(|s| Sort::from_key(&s)).unwrap_or(plain.sort),
             });
+        }
+        Some("home") => {
+            let Some(path) = text(detail, "path") else { return };
+            let get = |name| text(detail, name).unwrap_or_default();
+            let upload = field(detail, "upload").as_bool().unwrap_or(false);
+            host_extras::set_home(host_extras::HomeLine { path: path.clone(), title: get("title"), clips: get("clips"), upload });
+            // Saved as a copy or renamed on the page, it has another name than it was opened with.
+            if let Some(name) = text(detail, "name").filter(|n| !n.is_empty()) {
+                crate::post(move |w, _| {
+                    let session = &mut w.app.session;
+                    if session.path.as_deref() == Some(path.as_str()) && session.project.name != name {
+                        std::sync::Arc::make_mut(&mut session.project).name = name;
+                    }
+                });
+            }
         }
         Some("thumb") => {
             let Some(id) = text(detail, "id") else { return };
@@ -339,6 +355,7 @@ pub fn frame(app: &mut FilmcraftApp) {
             Request::Fetch(id) => post("fetch", &[("id", id.into())]),
             Request::Cancel(id) => post("cancel", &[("id", id.into())]),
             Request::OpenProjects => post("openProjects", &[]),
+            Request::UploadClips => post("uploadClips", &[]),
             Request::Look(look) => post("look", &[("list", look.list.into()), ("size", look.size.into()), ("sort", look.sort.key().into())]),
         }
     }

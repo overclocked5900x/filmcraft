@@ -95,13 +95,15 @@ fn a_project_moves_to_genuju_with_its_clips_named_by_asset() {
     let bytes = t.live_on_genuju();
     let sent = filmcraft_format::decode(&bytes).unwrap().project;
     let paths = host::media_paths(&sent);
-    assert_eq!(paths[0], "/genuju/a1/asset.wav");
-    assert!(paths[1].ends_with("mine.wav") && !genuju_path(&paths[1]), "{paths:?}");
+    assert_eq!(paths[1], "/genuju/a1/asset.wav");
+    // The one that is only here has a name of its own there, and nothing of where it is.
+    assert!(paths[0].starts_with("/files/pc-") && paths[0].ends_with("/mine.wav"), "{paths:?}");
     assert!(!t.app.session.is_dirty());
     let path = t.app.session.path.clone().unwrap();
     assert_eq!(Path::new(&path), Path::new(&t.home_folder("p1")).join("Beach  day 1.fcproj"));
     let home = Home::read(Path::new(&path)).unwrap();
     assert_eq!((home.id.as_str(), home.revision, home.name.as_str(), home.kept.len()), ("p1", 1, "Beach: day 1", 1));
+    assert_eq!(home.here.values().collect::<Vec<_>>(), [&paths[0]]);
     // Films go where they are offered to Assets, not into the project's own folder.
     assert_eq!(filmcraft_engine::export_tools::default_export_dir(&t.app.session), t.dir.join("filmcraft"));
 }
@@ -179,7 +181,11 @@ fn a_project_opens_with_its_clips_here_and_goes_back_unchanged() {
     let bytes = t.live_on_genuju();
     let here = t.dir.join("clips/asset.wav").to_string_lossy().into_owned();
     let folder = t.home_folder("p9");
-    for file in [Some(here.clone()), None] {
+    // GenUju brought it; it couldn't, but the file is here all the same; it isn't here either.
+    for (file, found) in [(Some(here.clone()), true), (None, true), (None, false)] {
+        if !found {
+            std::fs::remove_file(&here).unwrap();
+        }
         assert!(open_marked(&mut t.app, "genuju:p9/4"));
         let (m, _) = t.sent();
         assert_eq!((&m["id"], &m["version"]), (&json!("p9"), &json!(4)));
@@ -189,10 +195,10 @@ fn a_project_opens_with_its_clips_here_and_goes_back_unchanged() {
         assert!(t.app.session.is_dirty());
         assert_eq!(with(|s| s.home.clone()).unwrap().revision, 7);
         let paths = host::media_paths(&t.app.session.project);
-        assert_eq!(paths.iter().any(|p| host::place_key(p) == host::place_key(&here)), file.is_some(), "{paths:?}");
-        let (out, media) = outgoing(&t.app.session.project, with(|s| s.home.clone()).as_ref(), host::asset_at);
-        assert_eq!(host::media_paths(&out)[0], "/genuju/a1/asset.wav");
-        assert_eq!(media, [("/genuju/a1/asset.wav".to_owned(), "a1".to_owned())]);
+        assert_eq!(paths.iter().any(|p| host::place_key(p) == host::place_key(&here)), found, "{paths:?}");
+        let out = outgoing(&t.app.session.project, with(|s| s.home.clone()).as_ref(), host::asset_at);
+        assert_eq!(host::media_paths(&out.project)[1], "/genuju/a1/asset.wav");
+        assert_eq!(out.media, [("/genuju/a1/asset.wav".to_owned(), "a1".to_owned())]);
     }
 }
 
@@ -246,7 +252,7 @@ fn clips_of_this_computer_are_asked_about_once_and_uploaded_only_then() {
     assert!(take_messages().is_empty());
     let Some(Showing::Clips(c)) = with(|s| s.showing.clone()) else { panic!("no box") };
     assert_eq!(c.clips.paths.len(), 1, "the first one was left here on purpose");
-    upload(&mut t.app, &c.clips.paths, Target::Same);
+    upload(&mut t.app, &c.clips.paths, Some(Target::Same));
     let (m, _) = t.sent();
     let path = m["paths"][0].clone();
     t.hear(json!({"kind": "clip", "ask": m["ask"], "path": path, "id": "a2"}), Vec::new());
@@ -315,4 +321,96 @@ fn a_save_as_to_this_computer_leaves_genuju() {
     t.app.session.execute("file.saveAs", json!({"path": own})).unwrap();
     t.frame();
     assert!(with(|s| s.home.is_none()) && !t.app.session.is_dirty() && take_messages().is_empty());
+}
+
+#[test]
+fn a_clip_that_is_only_here_is_found_again_and_can_be_attached_without_a_save() {
+    let mut t = Test::new("attach");
+    let bytes = t.live_on_genuju();
+    let mine = t.dir.join("own/mine.wav").to_string_lossy().into_owned();
+    let name = with(|s| s.home.clone()).unwrap().here.into_values().next().unwrap();
+    // Opened again later: GenUju has no file for it, the note does.
+    t.app.session.execute("file.closeProject", json!({"force": true})).unwrap();
+    t.frame();
+    with(|s| s.names.clear());
+    open_marked(&mut t.app, "genuju:p1");
+    let (m, _) = t.sent();
+    let folder = t.home_folder("p1");
+    let files = json!([{"path": "/genuju/a1/asset.wav", "assetId": "a1", "file": t.dir.join("clips/asset.wav")}]);
+    let away = json!([{"path": name, "where": "STUDIO-PC"}]);
+    t.hear(
+        json!({"kind": "project", "ask": m["ask"], "id": "p1", "revision": 1, "name": "Beach", "folder": folder, "files": files, "away": away, "ago": 130, "from": "STUDIO-PC"}),
+        bytes,
+    );
+    assert!(host::media_paths(&t.app.session.project).iter().any(|p| host::place_key(p) == host::place_key(&mine)));
+    let look = |t: &mut Test| {
+        let c = count(&t.app.session.project, with(|s| s.home.clone()).as_ref());
+        with(|s| s.count = Some((c, 0, 0)));
+        home_line(&t.app)
+    };
+    let line = look(&mut t);
+    assert_eq!(
+        (line.title.as_str(), line.clips.as_str(), line.upload),
+        ("On GenUju, saved 2 minutes ago from STUDIO-PC", "1 of 2 clips is only on this PC", true)
+    );
+
+    t.edit();
+    upload_clips(&mut t.app);
+    let (m, _) = t.sent();
+    assert_eq!((&m["attach"]["id"], &m["attach"]["names"][0]["path"]), (&json!("p1"), &json!(name)));
+    t.hear(json!({"kind": "clip", "ask": m["ask"], "path": m["paths"][0], "id": "a2"}), Vec::new());
+    t.hear(json!({"kind": "clipsDone", "ask": m["ask"]}), Vec::new());
+    assert!(take_messages().is_empty(), "no save");
+    assert!(t.app.session.is_dirty(), "what was changed is still to be saved");
+    let line = look(&mut t);
+    assert_eq!((line.clips.as_str(), line.upload), ("All 2 clips are on GenUju", false));
+    // The next save calls it what the attached clip is called.
+    let out = outgoing(&t.app.session.project, with(|s| s.home.clone()).as_ref(), host::asset_at);
+    assert!(out.away.is_empty() && out.media.contains(&(name, "a2".into())), "{:?}", out.media);
+}
+
+#[test]
+fn a_clip_of_another_computer_keeps_its_name_and_place() {
+    let mut t = Test::new("elsewhere");
+    let bytes = t.live_on_genuju();
+    let name = with(|s| s.home.clone()).unwrap().here.into_values().next().unwrap();
+    open_marked(&mut t.app, "genuju:p7");
+    let (m, _) = t.sent();
+    let folder = t.home_folder("p7");
+    let files = json!([{"path": "/genuju/a1/asset.wav", "assetId": "a1", "file": t.dir.join("clips/asset.wav")}]);
+    t.hear(
+        json!({"kind": "project", "ask": m["ask"], "id": "p7", "revision": 3, "name": "Theirs", "folder": folder, "files": files, "away": [{"path": name, "where": "Ana's computer"}], "ago": 5}),
+        bytes,
+    );
+    let c = count(&t.app.session.project, with(|s| s.home.clone()).as_ref());
+    assert_eq!((clips_line(&c).as_str(), c.takes.len()), ("1 of 2 clips is only on Ana's computer", 0));
+    let out = outgoing(&t.app.session.project, with(|s| s.home.clone()).as_ref(), host::asset_at);
+    assert_eq!(out.away, [(name, false)]);
+}
+
+#[test]
+fn a_copy_finds_the_clips_that_are_only_here() {
+    let mut t = Test::new("copy");
+    store(&mut t.app, Target::New { name: "Copy".into(), copy: true });
+    let (m, _) = t.sent();
+    assert_eq!(m["away"][0]["here"], json!(true));
+    let folder = t.home_folder("p3");
+    t.hear(json!({"kind": "stored", "ask": m["ask"], "id": "p3", "revision": 1, "folder": folder}), Vec::new());
+    let note: Value = serde_json::from_slice(&std::fs::read(Path::new(&folder).join(NOTE)).unwrap()).unwrap();
+    assert_eq!(note["here"][0]["path"], m["away"][0]["path"]);
+    assert!(with(|s| s.home.is_none()), "the open project is still the old one");
+}
+
+#[test]
+fn it_says_where_clips_are_and_how_long_ago_as_the_site_does() {
+    let line = |total, away, here, place: Option<&str>| clips_line(&Count { total, away, here, place: place.map(str::to_owned), takes: Vec::new() });
+    assert_eq!(line(0, 0, 0, None), "");
+    assert_eq!(line(1, 0, 0, None), "Its clip is on GenUju");
+    assert_eq!(line(12, 3, 3, None), "3 of 12 clips are only on this PC");
+    assert_eq!(line(2, 2, 0, Some("Ana's computer")), "All 2 clips are only on Ana's computer");
+    assert_eq!(line(1, 1, 0, None), "Its clip isn't on GenUju");
+    assert_eq!(line(12, 4, 3, None), "4 of 12 clips aren't on GenUju");
+    for (seconds, words) in [(5, "just now"), (60, "1 minute ago"), (7300, "2 hours ago"), (90_000, "1 day ago"), (40_000_000, "1 year ago")] {
+        assert_eq!(ago(seconds), words);
+    }
 }

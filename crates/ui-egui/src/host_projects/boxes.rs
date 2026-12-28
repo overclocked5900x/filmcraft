@@ -110,7 +110,7 @@ fn act_on(app: &mut FilmcraftApp, act: Act) {
                     }
                 });
                 let target = Target::New { name: w.name.trim().to_owned(), copy: w.command == "file.saveCopy" };
-                if w.with_clips && !w.clips.paths.is_empty() { upload(app, &w.clips.paths, target) } else { store(app, target) }
+                if w.with_clips && !w.clips.paths.is_empty() { upload(app, &w.clips.paths, Some(target)) } else { store(app, target) }
             }
             Some(Showing::Where(w)) => {
                 let then = with(|s| {
@@ -133,7 +133,7 @@ fn act_on(app: &mut FilmcraftApp, act: Act) {
                         kept.error = None;
                     }
                 });
-                upload(app, &c.clips.paths, Target::Same);
+                upload(app, &c.clips.paths, c.saving.then_some(Target::Same));
             }
             _ => {}
         },
@@ -167,7 +167,7 @@ fn asked_in_list(ask: u64) {
 
 // ------------------------------------------------------------------------------------------------ drawing
 
-const WIDTH: f32 = 520.0;
+const WIDTH: f32 = 680.0;
 
 fn modal(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut FilmcraftApp, &mut Ui)) -> bool {
     let t = app.tokens;
@@ -458,7 +458,7 @@ fn list(app: &mut FilmcraftApp, ctx: &egui::Context, l: &mut ListBox, busy: Opti
                                 l.row = None;
                             }
                         }),
-                        None => row(app, ui, &r.name, &tlf!("Saved {when}", when = r.when), |app, ui| {
+                        None => row(app, ui, &r.name, &under(r), |app, ui| {
                             ui.add_enabled_ui(free, |ui| {
                                 if button(app, ui, &format!("genuju.open.{}", r.id), tl!("Open"), true) {
                                     act = Act::Open(r.id.clone(), None);
@@ -492,6 +492,12 @@ fn list(app: &mut FilmcraftApp, ctx: &egui::Context, l: &mut ListBox, busy: Opti
     if close && busy.is_none() { Act::Close } else { act }
 }
 
+/// When a project was saved and where its clips are.
+fn under(r: &Row) -> String {
+    let saved = tlf!("Saved {when}", when = r.when);
+    if r.clips.is_empty() { saved } else { format!("{saved} · {}", r.clips) }
+}
+
 /// A name, a line under it, and buttons at the right.
 fn row(app: &mut FilmcraftApp, ui: &mut Ui, name: &str, under: &str, buttons: impl FnOnce(&mut FilmcraftApp, &mut Ui)) {
     let t = app.tokens;
@@ -504,7 +510,7 @@ fn row(app: &mut FilmcraftApp, ui: &mut Ui, name: &str, under: &str, buttons: im
                 ui.add_space(if under.is_empty() { 13.0 } else { 5.0 });
                 ui.add(egui::Label::new(RichText::new(name).size(13.5).color(t.text)).truncate());
                 if !under.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(under).size(11.5).color(t.text_dim)).truncate());
+                    ui.add(egui::Label::new(RichText::new(under).size(11.5).color(t.text_dim)).truncate()); // hovering shows it whole
                 }
             });
         });
