@@ -300,7 +300,7 @@ fn the_question_about_unsaved_changes_takes_the_lists_place() {
     t.live_on_genuju();
     t.edit();
     show_list();
-    open(&mut t.app, "p2", None);
+    assert_eq!(open(&mut t.app, "p2", None), Ok(true));
     assert!(with(|s| s.showing.is_none()));
     assert_eq!(t.app.ui.clip_dialog.as_ref().map(|d| d.command.as_str()), Some("file.open"));
 }
@@ -413,4 +413,163 @@ fn it_says_where_clips_are_and_how_long_ago_as_the_site_does() {
     for (seconds, words) in [(5, "just now"), (60, "1 minute ago"), (7300, "2 hours ago"), (90_000, "1 day ago"), (40_000_000, "1 year ago")] {
         assert_eq!(ago(seconds), words);
     }
+}
+
+/// What the window told GenUju, by kind.
+fn said(kind: &str) -> Vec<Value> {
+    take_messages().into_iter().map(|m| m.0).filter(|m| m["kind"] == kind).collect()
+}
+
+/// Asks as GenUju does and gives the answer.
+fn done(t: &mut Test, m: Value) -> Value {
+    take_messages();
+    t.hear(m, Vec::new());
+    let mut all = with(|s| s.out.clone()).into_iter().map(|m| m.0).filter(|m| m["kind"] == "done").collect::<Vec<_>>();
+    assert_eq!(all.len(), 1, "one answer");
+    all.remove(0)
+}
+
+fn open_now(t: &mut Test) -> Value {
+    window::connected();
+    take_messages();
+    window::tell(&t.app);
+    said("nowOpen").remove(0)["project"].clone()
+}
+
+#[test]
+fn genuju_hears_which_project_is_open() {
+    let mut t = Test::new("now-open");
+    assert_eq!(open_now(&mut t)["name"], "Untitled", "not saved, with clips in it");
+    window::tell(&t.app);
+    assert!(said("nowOpen").is_empty(), "told once");
+    t.live_on_genuju();
+    let now = open_now(&mut t);
+    assert_eq!((&now["name"], &now["id"]), (&json!("Beach: day 1"), &json!("p1")));
+    let own = t.dir.join("Mine.fcproj");
+    t.app.session.execute("file.saveAs", json!({"path": own})).unwrap();
+    t.frame();
+    let now = open_now(&mut t);
+    assert_eq!((&now["name"], now.get("id")), (&json!("Mine"), None));
+    t.app.session.execute("file.closeProject", json!({})).unwrap();
+    t.frame();
+    assert!(open_now(&mut t).is_null());
+    t.app.session.execute("file.openDemoProject", json!({})).unwrap();
+    t.frame();
+    assert!(open_now(&mut t).is_null(), "the one of the start isn't the person's");
+}
+
+#[test]
+fn clips_are_added_to_the_project_that_was_meant() {
+    let mut t = Test::new("add");
+    let more = t.dir.join("clips/more.wav");
+    wav(&more);
+    t.app.session.execute("file.newSequence", json!({"name": "Cut"})).unwrap();
+    let key = open_now(&mut t)["key"].clone();
+    let (items, cut) = (t.app.session.project.items.len(), t.app.session.active_sequence().cloned());
+    let ask = |key: &Value| json!({"kind": "addFiles", "re": 4, "project": key, "files": [{"id": "a2", "path": more}]});
+    let answer = done(&mut t, ask(&key));
+    assert_eq!((&answer["re"], &answer["asking"], &answer["error"]), (&json!(4), &json!(false), &Value::Null));
+    assert_eq!(t.app.session.project.items.len(), items + 1);
+    assert_eq!(t.app.session.active_sequence().cloned(), cut, "the timeline stays");
+    assert_eq!(host::asset_at(&more.to_string_lossy()).as_deref(), Some("a2"));
+    done(&mut t, ask(&key));
+    assert_eq!(t.app.session.project.items.len(), items + 1, "once is enough");
+    t.app.session.execute("file.newProject", json!({})).unwrap();
+    assert!(done(&mut t, ask(&key))["error"].is_string());
+    assert!(t.app.session.project.items.is_empty());
+}
+
+#[test]
+fn a_new_project_waits_for_the_answer_and_leaves_nothing_after_cancel() {
+    let mut t = Test::new("new");
+    let folder = t.dir.join("filmcraft");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("untitled 1.mp4"), "a film of an earlier one").unwrap();
+    let files = json!([{"id": "a1", "path": t.dir.join("clips/asset.wav")}, {"id": "a2", "path": t.dir.join("own/mine.wav")}]);
+    let ask = json!({"kind": "newProject", "re": 1, "files": files, "folder": folder, "studio": "crew"});
+    assert_eq!(done(&mut t, ask.clone())["asking"], true);
+    let prompt = t.app.ui.clip_dialog.take().unwrap();
+    let count = || std::fs::read_dir(&folder).unwrap().count();
+    assert_eq!((count(), t.app.session.path.is_none()), (1, true), "cancelled: nothing made, nothing closed");
+
+    crate::panels::clip_dialogs::leave(&mut t.app, &t.ctx, &prompt);
+    t.frame();
+    let path = folder.join("Untitled 2.fcproj");
+    assert_eq!(t.app.session.path.as_deref().map(Path::new), Some(path.as_path()));
+    assert_eq!(said("made"), [json!({"kind": "made", "path": path, "studio": "crew"})]);
+    assert!(!t.app.session.is_dirty());
+    let cut = t.app.session.active_sequence().unwrap();
+    assert_eq!(cut.audio_tracks[0].items.len(), 2, "one after the other");
+    assert_eq!(open_now(&mut t)["name"], "Untitled 2");
+
+    // Nothing unsaved: no question.
+    assert_eq!(done(&mut t, ask)["asking"], false);
+    assert_eq!(open_now(&mut t)["name"], "Untitled 3");
+}
+
+#[test]
+fn clips_that_cannot_be_read_leave_the_open_project() {
+    let mut t = Test::new("unreadable");
+    let own = t.dir.join("Mine.fcproj");
+    t.app.session.execute("file.saveAs", json!({"path": own})).unwrap();
+    let bad = t.dir.join("bad.mp4");
+    std::fs::write(&bad, "no film").unwrap();
+    let folder = t.dir.join("filmcraft");
+    let answer = done(&mut t, json!({"kind": "newProject", "re": 1, "files": [{"id": "b", "path": bad}], "folder": folder}));
+    assert!(answer["error"].is_string());
+    assert_eq!(t.app.session.path.as_deref().map(Path::new), Some(own.as_path()));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[test]
+fn a_project_that_is_open_is_not_loaded_again() {
+    let mut t = Test::new("again");
+    let (own, other) = (t.dir.join("Mine.fcproj"), t.dir.join("Other.fcproj"));
+    t.app.session.execute("file.saveCopy", json!({"path": other})).unwrap();
+    t.app.session.execute("file.saveAs", json!({"path": own})).unwrap();
+    t.edit();
+    let epoch = t.app.session.document_epoch;
+    let ask = |path: &Path| json!({"kind": "openFile", "re": 2, "path": path});
+    assert_eq!(done(&mut t, ask(&own))["asking"], false);
+    assert!(t.app.ui.clip_dialog.is_none() && t.app.session.is_dirty() && t.app.session.document_epoch == epoch);
+    assert_eq!(done(&mut t, ask(&other))["asking"], true);
+    let prompt = t.app.ui.clip_dialog.take().unwrap();
+    crate::panels::clip_dialogs::leave(&mut t.app, &t.ctx, &prompt);
+    assert_eq!(t.app.session.path.as_deref().map(Path::new), Some(other.as_path()));
+
+    take_messages();
+    t.live_on_genuju();
+    t.edit();
+    assert_eq!(done(&mut t, json!({"kind": "openAsked", "re": 3, "id": "p1"}))["asking"], false);
+    assert!(t.app.ui.clip_dialog.is_none() && said("openProject").is_empty());
+    assert_eq!(done(&mut t, json!({"kind": "openAsked", "re": 3, "id": "p2"}))["asking"], true);
+}
+
+#[test]
+fn what_genuju_gave_up_on_is_not_done_and_a_page_that_goes_takes_nothing_of_ours() {
+    let mut t = Test::new("late");
+    let folder = t.dir.join("filmcraft");
+    let ask = |until: u64| json!({"kind": "newProject", "re": 1, "until": until, "files": [{"id": "a1", "path": "x.wav"}], "folder": folder});
+    take_messages();
+    t.hear(ask(1), Vec::new());
+    assert!(take_messages().is_empty() && t.app.ui.clip_dialog.is_none());
+    receive(ask(u64::MAX), Vec::new());
+    gone();
+    t.frame();
+    gone();
+    assert_eq!(said("done").len(), 1);
+}
+
+#[test]
+fn file_new_project_is_untitled_with_a_number_and_asks_first() {
+    let mut t = Test::new("file-new");
+    std::fs::write(t.dir.join("Untitled 1.fcproj"), "").unwrap();
+    set_folder(&t.dir.to_string_lossy());
+    let new = |t: &mut Test| crate::menus::invoke(&mut t.app, &t.ctx, "file.newProject", json!({})).unwrap();
+    new(&mut t);
+    assert!(!t.app.session.project.items.is_empty(), "asked first");
+    let prompt = t.app.ui.clip_dialog.take().unwrap();
+    crate::panels::clip_dialogs::leave(&mut t.app, &t.ctx, &prompt);
+    assert!(t.app.session.project.items.is_empty());
+    assert_eq!(open_now(&mut t)["name"], "Untitled 2", "open, though nothing is in it yet");
 }

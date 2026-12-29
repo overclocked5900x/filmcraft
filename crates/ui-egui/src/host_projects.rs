@@ -15,7 +15,8 @@
 //!   `storeProject { id?, revision, name, media: [{ path, assetId }], away: [{ path, here }] }` with the project's bytes
 //! From it:
 //!   `host { projects }`           it keeps projects for this person
-//!   `openAsked { id }`            opened from GenUju's own window
+//!   `openAsked { id }`            opened from GenUju's own window (with `re`: see `host_projects/window.rs`, which has the
+//!                                 messages about which project is open here)
 //!   `projects { projects: [{ id, name, when, clips }] }`, `versions { id, versions: [{ revision, when, by? }] }`
 //!   `latest { revision, name, ago, from?, away: [{ path, where? }] }`: `ago` in seconds, `from` the computer it was
 //!                                 saved on, `where` the one a clip GenUju doesn't have is on
@@ -39,6 +40,9 @@ use crate::host_extras as host;
 use crate::state::ClipDialogDraft;
 
 mod boxes;
+mod window;
+
+pub use window::{connected, set_folder};
 
 /// What says which project a folder's file is.
 pub const NOTE: &str = "genuju.json";
@@ -267,6 +271,14 @@ struct State {
     places: HashMap<String, Option<String>>,
     /// Its clips counted, for the project and revision that was looked at. `None`: to be counted.
     count: Option<(Count, u64, u64)>,
+    /// What GenUju was last told is open; `None`: nothing yet.
+    told: Option<Value>,
+    /// The new project it asked for last.
+    new: Option<window::New>,
+    /// The empty project File › New made (its epoch): open, though there is nothing to save in it.
+    fresh: Option<u64>,
+    /// Where projects of this computer are kept.
+    folder: Option<PathBuf>,
 }
 
 /// The open project's clips by where they are.
@@ -327,8 +339,8 @@ pub fn receive(message: Value, data: Vec<u8>) {
 pub fn gone() {
     with(|s| {
         (s.ready, s.checking) = (false, None);
-        s.inbox.clear();
-        s.out.clear();
+        s.inbox.retain(|m| window::ours(&m.0));
+        s.out.retain(|m| window::ours(&m.0));
         let list = match &s.showing {
             Some(Showing::List(l)) => l.ask,
             _ => 0,
@@ -507,8 +519,9 @@ pub fn menu_items(items: &mut Vec<crate::menus::MenuItem>) {
 }
 
 /// Runs one of this module's menu commands: `None` for every other command.
-pub fn command(app: &FilmcraftApp, id: &str) -> Option<Result<Value, String>> {
+pub fn command(app: &mut FilmcraftApp, id: &str) -> Option<Result<Value, String>> {
     match id {
+        "file.newProject" if !app.engine_call => Some(window::new_empty(app)),
         OPEN => {
             show_list();
             Some(Ok(json!({"dialog": "open"})))
@@ -569,8 +582,14 @@ pub fn going_on() -> bool {
     with(|s| s.go_on)
 }
 
-/// What `file.open` was asked to open: true when it is a project on GenUju, now on its way.
+/// What `file.open` was asked to open: true when it is a project on GenUju, now on its way, or a new one, made here.
 pub fn open_marked(app: &mut FilmcraftApp, path: &str) -> bool {
+    if let Some(number) = path.strip_prefix(window::NEW) {
+        if let Err(e) = window::make(app, number) {
+            app.status(e);
+        }
+        return true;
+    }
     let Some(rest) = path.strip_prefix(MARK).filter(|_| host::desktop()) else { return false };
     let (id, version) = rest.split_once('/').map_or((rest, None), |(id, v)| (id, v.parse::<u64>().ok()));
     let ask = ask("openProject", json!({"id": id, "version": version}), Vec::new());
@@ -618,6 +637,7 @@ pub fn frame(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let count = count(&app.session.project, with(|s| s.home.clone()).as_ref());
         with(|s| s.count = Some((count, now.0, now.1)));
     }
+    window::tell(app);
     boxes::show(app, ctx);
 }
 
@@ -971,6 +991,9 @@ fn go_on(app: &mut FilmcraftApp, ctx: &egui::Context) {
 }
 
 fn hear(app: &mut FilmcraftApp, ctx: &egui::Context, m: &Value, data: &[u8]) {
+    if window::receive(app, ctx, m) {
+        return;
+    }
     let ask = m.get("ask").and_then(Value::as_u64).unwrap_or(0);
     let kind = m.get("kind").and_then(Value::as_str).unwrap_or_default();
     match kind {
@@ -985,7 +1008,7 @@ fn hear(app: &mut FilmcraftApp, ctx: &egui::Context, m: &Value, data: &[u8]) {
         "openAsked" => {
             if let Some(id) = text(m, "id") {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                open(app, &id, None);
+                open_from_list(app, &id, None);
             }
             return;
         }
@@ -1103,18 +1126,24 @@ fn latest(app: &mut FilmcraftApp, m: &Value, asked_at: u64) {
     }
 }
 
-/// Opens a project of GenUju's, after the prompt about unsaved changes.
-fn open(app: &mut FilmcraftApp, id: &str, version: Option<u64>) {
-    if with(|s| s.job.is_some()) {
-        app.status(tl!("GenUju is still busy with the last thing"));
-        return;
+/// Opens a project of GenUju's, after the prompt about unsaved changes (true: that is up). The one that is open already
+/// stays as it is, unless an older version is wanted.
+fn open(app: &mut FilmcraftApp, id: &str, version: Option<u64>) -> Result<bool, String> {
+    if version.is_none() && with(|s| s.home.as_ref().is_some_and(|h| h.id == id && !h.older)) {
+        with(|s| s.showing = s.showing.take_if(|b| !matches!(b, Showing::List(_))));
+        app.ui.mode = crate::state::Mode::Edit;
+        return Ok(false);
     }
-    let path = version.map_or_else(|| format!("{MARK}{id}"), |v| format!("{MARK}{id}/{v}"));
-    if crate::panels::clip_dialogs::ask_before_open(app, &path).is_none() {
-        open_marked(app, &path);
-    } else {
-        // The question about unsaved changes would be behind it.
-        with(|s| s.showing = None);
+    if with(|s| s.job.is_some()) {
+        return Err(tl!("GenUju is still busy with the last thing").into());
+    }
+    window::replace(app, &version.map_or_else(|| format!("{MARK}{id}"), |v| format!("{MARK}{id}/{v}")))
+}
+
+/// The same from the list, where the status bar says why it can't.
+fn open_from_list(app: &mut FilmcraftApp, id: &str, version: Option<u64>) {
+    if let Err(e) = open(app, id, version) {
+        app.status(e);
     }
 }
 

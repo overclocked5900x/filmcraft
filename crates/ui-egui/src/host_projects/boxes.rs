@@ -79,7 +79,7 @@ fn act_on(app: &mut FilmcraftApp, act: Act) {
         }
         // It goes on by itself; the window stays open.
         Act::Hide => with(|s| (s.showing, s.then) = (None, None)),
-        Act::Open(id, version) => open(app, &id, version),
+        Act::Open(id, version) => open_from_list(app, &id, version),
         Act::Older(row) => {
             let ask = ask("versions", json!({"id": row.id}), Vec::new());
             with(|s| {

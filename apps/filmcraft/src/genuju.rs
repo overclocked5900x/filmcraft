@@ -6,10 +6,11 @@
 //!
 //! A message is two little-endian lengths, then that much JSON and that much data:
 //!   `u32 json, u32 data, { kind, … }, bytes`
-//! The first one sent is `hello { key, app }`. The other kinds are the web build's, except:
+//! The first one sent is `hello { key, app, pid, projects, window }`: `projects`, it keeps projects on GenUju; `window`, it
+//! takes the messages of `crates/ui-egui/src/host_projects/window.rs`. The other kinds are the web build's, except:
 //!   `thumb`   its RGBA is the data
 //!   `file`    `{ id, path }`: GenUju has put the file on this computer
-//!   `places`  `{ files: [{ id, path }] }`: files it has put there before
+//!   `places`  `{ files: [{ id, path }], folder }`: files it has put there before, and where projects are kept
 //!   `noHost`  nobody is signed in
 //! Projects kept on GenUju have messages of their own, listed in `crates/ui-egui/src/host_projects.rs`.
 
@@ -47,6 +48,8 @@ pub fn own_settings() {
     }
 }
 
+/// Our own word to the program that the connection is there.
+const CONNECTED: &str = "connected";
 /// A message, or `None` when the connection ended.
 type Incoming = Option<(Value, Vec<u8>)>;
 type Outgoing = (Value, Vec<u8>);
@@ -99,7 +102,12 @@ fn connect() -> Option<TcpStream> {
     let port = u16::try_from(said.get("port")?.as_u64()?).ok()?;
     let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), RETRY).ok()?;
     let _ = stream.set_nodelay(true);
-    write(&mut stream, &json!({"kind": "hello", "key": said.get("key")?, "app": "filmcraft", "projects": true}), &[]).ok()?;
+    write(
+        &mut stream,
+        &json!({"kind": "hello", "key": said.get("key")?, "app": "filmcraft", "pid": std::process::id(), "projects": true, "window": true}),
+        &[],
+    )
+    .ok()?;
     Some(stream)
 }
 
@@ -119,6 +127,10 @@ fn keep_connected(ctx: &egui::Context, incoming: &Sender<Incoming>, out: &Mutex<
                 let _ = writing.shutdown(std::net::Shutdown::Both);
             });
             *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+            if incoming.send(Some((json!({"kind": CONNECTED}), Vec::new()))).is_err() {
+                return;
+            }
+            ctx.request_repaint();
             while let Ok(message) = read(&mut stream) {
                 if incoming.send(Some(message)).is_err() {
                     return;
@@ -183,6 +195,7 @@ fn take(rx: &Receiver<Incoming>, ctx: &egui::Context) {
         };
         let id = text(&message, "id");
         match message.get("kind").and_then(Value::as_str) {
+            Some(CONNECTED) => host_projects::connected(),
             Some("noHost") => {
                 host_extras::clear_host();
                 host_projects::gone();
@@ -228,6 +241,9 @@ fn take(rx: &Receiver<Incoming>, ctx: &egui::Context) {
                 }
             }
             Some("places") => {
+                if let Some(folder) = text(&message, "folder") {
+                    host_projects::set_folder(&folder);
+                }
                 for file in list(&message, "files") {
                     if let (Some(id), Some(path)) = (text(file, "id"), text(file, "path")) {
                         host_extras::set_place(&path, &id);

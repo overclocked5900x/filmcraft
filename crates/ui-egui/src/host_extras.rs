@@ -455,7 +455,7 @@ pub fn menu_items(items: &mut Vec<crate::menus::MenuItem>) {
 }
 
 /// Runs this module's menu command: `None` for every other command.
-pub fn command(app: &FilmcraftApp, id: &str) -> Option<Result<Value, String>> {
+pub fn command(app: &mut FilmcraftApp, id: &str) -> Option<Result<Value, String>> {
     if desktop() {
         return crate::host_projects::command(app, id);
     }
@@ -719,6 +719,19 @@ fn add(app: &FilmcraftApp, ids: Vec<String>, element: Option<String>) {
     fetch(app, &ids);
     let job = job(app, ids, element);
     with(|s| s.jobs.push(job));
+}
+
+/// Desktop: files that are on this computer, each with the asset it is, into the bin that is open.
+pub(crate) fn add_files(app: &mut FilmcraftApp, files: &[(String, String)]) -> Result<(), String> {
+    for (id, path) in files {
+        set_place(path, id);
+        file_ready(id, path.clone());
+    }
+    let ids: Vec<String> = files.iter().map(|(id, _)| id.clone()).collect();
+    let job = job(app, ids.clone(), None);
+    let done = run(app, &job);
+    let all = done && ids.iter().all(|id| item_of(&app.session.project, id).is_some());
+    if all { Ok(()) } else { Err(app.ui.status.clone()) }
 }
 
 /// Bring a job's files into the project once all of them have arrived or failed. False while it has to wait.
