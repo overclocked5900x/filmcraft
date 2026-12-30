@@ -20,7 +20,7 @@
 //!   `projects { projects: [{ id, name, when, clips }] }`, `versions { id, versions: [{ revision, when, by? }] }`
 //!   `latest { revision, name, ago, from?, away: [{ path, where? }] }`: `ago` in seconds, `from` the computer it was
 //!                                 saved on, `where` the one a clip GenUju doesn't have is on
-//!   `doing { text }`              how far it is
+//!   `doing { text, part? }`       what it is doing, and how far it is, 0 to 1, when that is known
 //!   `project { id, revision, name, folder, files: [{ path, assetId, file? }], ago, from?, away, note? }` with the
 //!                                 project's bytes
 //!   `clip { path, id }`           this clip is in Assets now; without an `ask` it was uploaded from GenUju's own window
@@ -232,6 +232,8 @@ struct Job {
     /// The project it is about; another one opened meanwhile takes no part in it.
     epoch: u64,
     text: String,
+    /// How far it is, 0 to 1; `None` while there is nothing to measure.
+    part: Option<f32>,
 }
 
 #[derive(Default)]
@@ -871,7 +873,7 @@ fn change_note(app: &FilmcraftApp, f: impl FnOnce(&mut Home)) {
 
 fn start(app: &mut FilmcraftApp, ask: u64, step: Step, text: String) {
     app.status(format!("{text}…"));
-    with(|s| s.job = Some(Job { ask, step, epoch: app.session.document_epoch, text }));
+    with(|s| s.job = Some(Job { ask, step, epoch: app.session.document_epoch, text, part: None }));
 }
 
 fn upload(app: &mut FilmcraftApp, paths: &[String], target: Option<Target>) {
@@ -1037,7 +1039,8 @@ fn hear(app: &mut FilmcraftApp, ctx: &egui::Context, m: &Value, data: &[u8]) {
         ("doing", _) => {
             let text = text(m, "text").unwrap_or_default();
             app.status(format!("{text}…"));
-            with(|s| s.job = Some(Job { text, ..job }));
+            let part = m.get("part").and_then(Value::as_f64).map(|p| p.clamp(0.0, 1.0) as f32);
+            with(|s| s.job = Some(Job { text, part, ..job }));
         }
         ("clip", Step::Uploading(_)) => {
             if let (Some(path), Some(id)) = (text(m, "path"), text(m, "id")) {

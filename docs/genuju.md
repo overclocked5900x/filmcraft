@@ -7,7 +7,8 @@ GenUju's desktop app installs a desktop build of it, made with the `genuju` feat
 that app, and it opens and saves the person's GenUju projects through it. Such a project is worked on in a folder that
 app gives; its clips are files on the computer, and only the ones the person picks are uploaded. A project saved on this
 computer works as upstream's do. The panel's lower lines say where the open project is and which of its clips are only
-on this computer, with a button that uploads those. GenUju keeps to one window: it hears which project is open here, adds
+on this computer, with a button that uploads those. Its boxes show a bar in
+GenUju's yellow while something opens, loads or is sent, and the list has the projects of the person's studios too. GenUju keeps to one window: it hears which project is open here, adds
 clips to it, and has new projects ("Untitled 1", "Untitled 2") and projects from its Work page opened in its place, after the
 question about unsaved changes. The feature also gives it
 settings of its own (`GenUju/FilmCraft`), so it can sit beside ArtCraft's, and turns self-update off (GenUju's app does

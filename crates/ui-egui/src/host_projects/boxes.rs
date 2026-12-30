@@ -189,13 +189,35 @@ fn hint(ui: &mut Ui, t: &Tokens, text: &str) {
     ui.label(RichText::new(text).size(12.0).color(t.text_dim));
 }
 
-/// The line that says what it is doing or what went wrong. Two lines of room, so nothing moves.
+/// How far something is, in the site's yellow; it slides while there is nothing to measure.
+fn bar(ui: &mut Ui, t: &Tokens, width: f32, on: bool, part: Option<f32>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), egui::Sense::hover());
+    if !on {
+        return;
+    }
+    let paint = ui.painter_at(rect);
+    paint.rect_filled(rect, 3.0, t.hover);
+    let (left, wide) = match part {
+        Some(part) => (0.0, rect.width() * part),
+        None => {
+            ui.ctx().request_repaint();
+            let wide = rect.width() * 0.35;
+            let at = (ui.input(|i| i.time) / 1.2).fract() as f32;
+            (at * (rect.width() + wide) - wide, wide)
+        }
+    };
+    let fill = egui::Rect::from_min_size(rect.min + vec2(left, 0.0), vec2(wide, rect.height()));
+    paint.rect_filled(fill, 3.0, Color32::from_rgb(0xff, 0xc5, 0x3d));
+}
+
+/// The bar, and the line that says what it is doing or what went wrong. Room for both is always kept, so nothing moves.
 fn line(ui: &mut Ui, t: &Tokens, busy: Option<&str>, error: Option<&str>) {
     let (text, colour) = match (busy, error) {
         (Some(b), _) => (format!("{b}…"), t.text_dim),
         (None, Some(e)) => (e.to_owned(), Color32::from_rgb(0xe0, 0x60, 0x60)),
         (None, None) => (String::new(), t.text_dim),
     };
+    bar(ui, t, ui.available_width(), busy.is_some(), with(|s| s.job.as_ref().and_then(|j| j.part)));
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.set_min_height(34.0);
         ui.label(RichText::new(text).size(12.0).color(colour));
@@ -414,10 +436,15 @@ fn list(app: &mut FilmcraftApp, ctx: &egui::Context, l: &mut ListBox, busy: Opti
                 _ => None,
             }
         };
+        let loading = ready && l.error.is_none() && if l.older.is_some() { l.versions.is_none() } else { l.rows.is_none() };
         ui.allocate_ui_with_layout(vec2(ui.available_width(), LIST), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_height(LIST);
             if let Some(blank) = blank {
                 hint(ui, &t, blank);
+                if loading {
+                    ui.add_space(4.0);
+                    bar(ui, &t, 160.0, true, None);
+                }
                 return;
             }
             egui::ScrollArea::vertical().id_salt(("genuju-list", l.older.is_some())).auto_shrink([false, false]).show(ui, |ui| {

@@ -573,3 +573,25 @@ fn file_new_project_is_untitled_with_a_number_and_asks_first() {
     assert!(t.app.session.project.items.is_empty());
     assert_eq!(open_now(&mut t)["name"], "Untitled 2", "open, though nothing is in it yet");
 }
+
+#[test]
+fn it_knows_how_far_an_opening_is_and_draws_it() {
+    let mut t = Test::new("part");
+    assert!(open_marked(&mut t.app, "genuju:p9"));
+    let (m, _) = t.sent();
+    let part = || with(|s| s.job.as_ref().unwrap().part);
+    let mut far = Vec::new();
+    for said in [None, Some(0.25), Some(7.0), None] {
+        if far.is_empty() {
+            assert_eq!(said, None);
+        } else {
+            t.hear(json!({"kind": "doing", "ask": m["ask"], "text": "Getting 2 clips", "part": said}), Vec::new());
+        }
+        far.push(part());
+        let ctx = t.ctx.clone();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| boxes::show(&mut t.app, &ui.ctx().clone()));
+        out.textures_delta.clear();
+        assert!(!out.shapes.is_empty());
+    }
+    assert_eq!(far, [None, Some(0.25), Some(1.0), None]);
+}
